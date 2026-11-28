@@ -48,7 +48,7 @@ public final class CandidateResult {
     private final Map<String, String> generatingEventIds;
     private final RetrievalProfile profile;
 
-    CandidateResult(QueryMode mode, FactKey factKey, String text, Instant validAt,
+    public CandidateResult(QueryMode mode, FactKey factKey, String text, Instant validAt,
                     Instant systemAt, int topK, List<FactCandidate> facts,
                     List<EvidenceCandidate> evidence, Map<String, String> generatingEventIds,
                     RetrievalProfile profile) {

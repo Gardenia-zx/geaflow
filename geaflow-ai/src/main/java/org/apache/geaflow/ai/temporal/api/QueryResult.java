@@ -31,7 +31,7 @@ public final class QueryResult {
     private final List<MemoryFactVersion> versions;
     private final QueryTrace trace;
 
-    QueryResult(List<MemoryFactVersion> versions, QueryTrace trace) {
+    public QueryResult(List<MemoryFactVersion> versions, QueryTrace trace) {
         this.versions = Collections.unmodifiableList(new ArrayList<>(versions));
         this.trace = trace;
     }

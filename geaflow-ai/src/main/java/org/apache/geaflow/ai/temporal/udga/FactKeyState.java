@@ -32,6 +32,8 @@ import java.util.Objects;
 import org.apache.geaflow.ai.temporal.codec.TemporalJsonCodec;
 import org.apache.geaflow.ai.temporal.integration.IncrementalTemporalIntegrator;
 import org.apache.geaflow.ai.temporal.model.FactKey;
+import org.apache.geaflow.ai.temporal.model.MemoryFactVersion;
+import org.apache.geaflow.ai.temporal.model.VersionRelation;
 import org.apache.geaflow.ai.temporal.semantics.CanonicalSnapshot;
 import org.apache.geaflow.ai.temporal.semantics.NormalizedMemoryEvent;
 import org.apache.geaflow.common.type.primitive.BooleanType;
@@ -56,6 +58,33 @@ public final class FactKeyState {
         IncrementalTemporalIntegrator integrator = new IncrementalTemporalIntegrator();
         integrator.applyBatch(events);
         snapshot = integrator.canonicalSnapshot();
+    }
+
+    private FactKeyState(FactKey key, CanonicalSnapshot snapshot) {
+        this.key = key;
+        this.snapshot = snapshot;
+    }
+
+    static FactKeyState fromSnapshot(FactKey key, CanonicalSnapshot full) {
+        List<NormalizedMemoryEvent> events = new ArrayList<>();
+        full.getEvents().stream().filter(event -> key.equals(event.getFactKey())).forEach(events::add);
+        List<MemoryFactVersion> versions = full.getState().getVersionsByFactKey()
+            .getOrDefault(key, Collections.emptyList());
+        java.util.Map<String, String> generating = new java.util.TreeMap<>();
+        versions.forEach(version -> generating.put(version.getId(), full.getGeneratingEventIds().get(version.getId())));
+        List<VersionRelation> relations = new ArrayList<>();
+        for (VersionRelation relation : full.getState().getRelations()) {
+            boolean from = generating.containsKey(relation.getFromVersionId());
+            boolean to = generating.containsKey(relation.getToVersionId());
+            if (from != to) {
+                throw new IllegalArgumentException("Business relation crosses FactKeys");
+            }
+            if (from) {
+                relations.add(relation);
+            }
+        }
+        return new FactKeyState(key, new CanonicalSnapshot(new org.apache.geaflow.ai.temporal.semantics.TemporalState(
+            Collections.singletonMap(key, versions), relations), events, generating));
     }
 
     public static FactKeyState empty(FactKey key) {

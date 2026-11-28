@@ -62,10 +62,17 @@ public final class TemporalMemoryCli {
     public static void main(String[] args) throws IOException {
         PrintStream out = new PrintStream(System.out, true, StandardCharsets.UTF_8.name());
         PrintStream err = new PrintStream(System.err, true, StandardCharsets.UTF_8.name());
+        if (args.length > 0 && "udga".equals(args[0])) {
+            // Keep runtime startup and shutdown logs off the CLI's JSON output stream.
+            System.setOut(err);
+        }
         System.exit(new TemporalMemoryCli().run(args, out, err));
     }
 
     public int run(String[] args, PrintStream out, PrintStream err) {
+        if (args != null && args.length > 0 && "udga".equals(args[0])) {
+            return new TemporalUdgaCli().run(Arrays.copyOfRange(args, 1, args.length), out, err);
+        }
         try {
             if (args == null || args.length == 0) {
                 throw invalid("Expected command: replay, query, candidates, trace, or validate");
@@ -290,7 +297,7 @@ public final class TemporalMemoryCli {
         return result;
     }
 
-    private static Map<String, String> options(String[] args, String... allowed) {
+    static Map<String, String> options(String[] args, String... allowed) {
         Set<String> names = new HashSet<>(Arrays.asList(allowed));
         Map<String, String> values = new HashMap<>();
         for (int index = 1; index < args.length; index += 2) {
@@ -309,7 +316,7 @@ public final class TemporalMemoryCli {
         return values;
     }
 
-    private static String required(Map<String, String> options, String name) {
+    static String required(Map<String, String> options, String name) {
         String value = options.get(name);
         if (value == null) {
             throw invalid("Missing required option: --" + name);
@@ -317,27 +324,27 @@ public final class TemporalMemoryCli {
         return value;
     }
 
-    private static void distinct(Path first, Path second, String message) throws IOException {
+    static void distinct(Path first, Path second, String message) throws IOException {
         if (first.toAbsolutePath().normalize().equals(second.toAbsolutePath().normalize())
             || (Files.exists(first) && Files.exists(second) && Files.isSameFile(first, second))) {
             throw invalid(message);
         }
     }
 
-    private static JsonObject json() {
+    static JsonObject json() {
         JsonObject result = new JsonObject();
         result.addProperty("schemaVersion", NormalizedMemoryEvent.SCHEMA_VERSION);
         return result;
     }
 
-    private static JsonObject error(String code, String message) {
+    static JsonObject error(String code, String message) {
         JsonObject result = json();
         result.addProperty("code", code);
         result.addProperty("message", message);
         return result;
     }
 
-    private static TemporalValidationException invalid(String message) {
+    static TemporalValidationException invalid(String message) {
         return new TemporalValidationException(TemporalErrorCode.REJECT_INPUT, message);
     }
 
