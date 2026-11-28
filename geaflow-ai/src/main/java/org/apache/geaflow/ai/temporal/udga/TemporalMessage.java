@@ -19,19 +19,74 @@
 
 package org.apache.geaflow.ai.temporal.udga;
 
+import com.google.gson.JsonObject;
 import java.io.Serializable;
 
-/** One normalized event delivered to its FactKey in a single finite batch. */
+/** Event delivery or a stable, finite candidate invalidation token. */
 public final class TemporalMessage implements Serializable {
 
     private static final long serialVersionUID = 1L;
     private final String eventJson;
+    private final String batchId;
+    private final String source;
+    private final String target;
+    private final String origin;
+    private final String digest;
+    private final String reason;
 
     public TemporalMessage(String eventJson) {
-        this.eventJson = java.util.Objects.requireNonNull(eventJson, "eventJson");
+        this("legacy", "", "", "", "", "EVENT", java.util.Objects.requireNonNull(eventJson));
+    }
+
+    private TemporalMessage(String batchId, String source, String target, String origin,
+                            String digest, String reason, String eventJson) {
+        this.batchId = batchId;
+        this.source = source;
+        this.target = target;
+        this.origin = origin;
+        this.digest = digest;
+        this.reason = reason;
+        this.eventJson = eventJson;
+    }
+
+    static TemporalMessage event(String batch, String source, String target, String json) {
+        return new TemporalMessage(batch, source, target, source, FactKeyState.digest(json), "EVENT", json);
+    }
+
+    static TemporalMessage change(String batch, String source, String target, String origin,
+                                  String digest, String reason) {
+        return new TemporalMessage(batch, source, target, origin, digest, reason, null);
+    }
+
+    TemporalMessage forward(String sender, String receiver) {
+        return change(batchId, sender, receiver, origin, digest, reason);
+    }
+
+    String token() {
+        return origin + ":" + reason + ":" + digest;
+    }
+
+    String getBatchId() {
+        return batchId;
+    }
+
+    String getTarget() {
+        return target;
     }
 
     public String getEventJson() {
         return eventJson;
+    }
+
+    JsonObject toJson() {
+        JsonObject value = new JsonObject();
+        value.addProperty("batchId", batchId);
+        value.addProperty("source", source);
+        value.addProperty("target", target);
+        value.addProperty("origin", origin);
+        value.addProperty("digest", digest);
+        value.addProperty("reason", reason);
+        value.addProperty("token", token());
+        return value;
     }
 }

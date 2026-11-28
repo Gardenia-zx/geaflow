@@ -20,22 +20,26 @@
 CREATE FUNCTION temporal_batch AS 'org.apache.geaflow.ai.temporal.udga.TemporalBatchUdga';
 
 CREATE GRAPH temporal_business (
-  Vertex event (id varchar ID, payload varchar, seed varchar),
-  Vertex fact_key (id varchar ID, payload varchar, seed varchar),
+  Vertex event (id varchar ID, payload varchar, seed varchar, control varchar),
+  Vertex fact_key (id varchar ID, payload varchar, seed varchar, control varchar),
   Edge applies_to (src varchar SOURCE ID, dst varchar DESTINATION ID),
   Edge candidate (src varchar SOURCE ID, dst varchar DESTINATION ID)
 ) WITH (storeType = 'memory', shardCount = 1);
 
-CREATE TABLE fact_input (id varchar, payload varchar, seed varchar)
+CREATE TABLE fact_input (id varchar, payload varchar, seed varchar, control varchar)
 WITH (type = 'file', geaflow.dsl.file.path = '${root}/facts.csv', geaflow.dsl.window.size = -1);
-CREATE TABLE event_input (id varchar, payload varchar, seed varchar)
+CREATE TABLE event_input (id varchar, payload varchar, seed varchar, control varchar)
 WITH (type = 'file', geaflow.dsl.file.path = '${root}/events.csv', geaflow.dsl.window.size = -1);
 CREATE TABLE edge_input (src varchar, dst varchar)
 WITH (type = 'file', geaflow.dsl.file.path = '${root}/edges.csv',
       geaflow.dsl.window.size = ${windowSize});
 
-INSERT INTO temporal_business.fact_key SELECT id, payload, seed FROM fact_input;
-INSERT INTO temporal_business.event SELECT id, payload, seed FROM event_input;
+CREATE TABLE candidate_input (src varchar, dst varchar)
+WITH (type = 'file', geaflow.dsl.file.path = '${root}/candidates.csv', geaflow.dsl.window.size = -1);
+
+INSERT INTO temporal_business.candidate SELECT src, dst FROM candidate_input;
+INSERT INTO temporal_business.fact_key SELECT id, payload, seed, control FROM fact_input;
+INSERT INTO temporal_business.event SELECT id, payload, seed, control FROM event_input;
 INSERT INTO temporal_business.applies_to SELECT src, dst FROM edge_input;
 
 CREATE TABLE results (vertex_id varchar, state_payload varchar, phase varchar)

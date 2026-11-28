@@ -53,24 +53,34 @@ final class TemporalLocalRunner {
     static synchronized List<String> run(Path directory, Map<FactKey, FactKeyState> states,
                                          List<NormalizedMemoryEvent> events, int windowSize)
         throws Exception {
+        return run(directory, states, events, windowSize, null);
+    }
+
+    static synchronized List<String> run(Path directory, Map<FactKey, FactKeyState> states,
+                                         List<NormalizedMemoryEvent> events, int windowSize,
+                                         TemporalPropagationPlan plan) throws Exception {
         Files.createDirectories(directory);
         List<String> facts = new ArrayList<>();
         for (FactKeyState state : states.values()) {
             facts.add(TemporalGraphSchema.factId(state.getKey()) + ","
                 + TemporalGraphSchema.encode(new TemporalJsonCodec().factKeyToJson(
-                    state.getKey()).toString()) + "," + state.encode());
+                    state.getKey()).toString()) + "," + state.encode() + ","
+                + (plan == null ? "-" : TemporalGraphSchema.encode(plan.control(state.getKey()).toString())));
         }
         List<String> vertices = new ArrayList<>();
         List<String> edges = new ArrayList<>();
         for (NormalizedMemoryEvent event : events) {
             String id = TemporalGraphSchema.eventId(event.getEventId());
             vertices.add(id + "," + TemporalGraphSchema.encode(
-                new TemporalJsonCodec().eventToJson(event).toString()) + ",-");
+                new TemporalJsonCodec().eventToJson(event).toString()) + ",-,"
+                + (plan == null ? "-" : TemporalGraphSchema.encode(plan.control(event.getFactKey()).toString())));
             edges.add(id + "," + TemporalGraphSchema.factId(event.getFactKey()));
         }
         Files.write(directory.resolve("facts.csv"), facts, StandardCharsets.UTF_8);
         Files.write(directory.resolve("events.csv"), vertices, StandardCharsets.UTF_8);
         Files.write(directory.resolve("edges.csv"), edges, StandardCharsets.UTF_8);
+        Files.write(directory.resolve("candidates.csv"), plan == null
+            ? java.util.Collections.emptyList() : plan.getEdges(), StandardCharsets.UTF_8);
         Environment environment = null;
         try {
             environment = EnvironmentFactory.onLocalEnvironment();
@@ -80,6 +90,10 @@ final class TemporalLocalRunner {
             config.put(ExecutionConfigKeys.JOB_APP_NAME.getKey(), "TemporalBusinessUdga");
             config.put(ExecutionConfigKeys.JOB_WORK_PATH.getKey(), directory.resolve("work").toString());
             config.put(FileConfigKeys.ROOT.getKey(), directory.resolve("state").toString());
+            if (plan != null) {
+                config.put(DSLConfigKeys.GEAFLOW_DSL_MAX_TRAVERSAL.getKey(),
+                    String.valueOf(plan.getOptions().getMaxIterations() + 1L));
+            }
             environment.getEnvironmentContext().withConfig(config);
             GQLPipeLine pipeline = new GQLPipeLine(environment, 0);
             pipeline.setPipelineHook(new Inputs(directory, windowSize));

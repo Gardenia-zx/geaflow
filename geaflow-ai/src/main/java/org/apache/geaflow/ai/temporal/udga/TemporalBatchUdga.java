@@ -19,10 +19,18 @@
 
 package org.apache.geaflow.ai.temporal.udga;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import org.apache.geaflow.ai.temporal.codec.TemporalJsonCodec;
 import org.apache.geaflow.ai.temporal.model.FactKey;
 import org.apache.geaflow.ai.temporal.semantics.NormalizedMemoryEvent;
@@ -55,15 +63,29 @@ public final class TemporalBatchUdga implements AlgorithmUserFunction<Object, Te
     public void process(RowVertex vertex, Optional<Row> updatedValues,
                         Iterator<TemporalMessage> messages) {
         String payload = vertex.getValue().getField(0, BinaryStringType.INSTANCE).toString();
+        String encoded = vertex.getValue().getField(2, BinaryStringType.INSTANCE).toString();
+        JsonObject control = "-".equals(encoded) ? null : new TemporalJsonCodec().parseObject(
+            TemporalGraphSchema.decode(encoded));
+        long iteration = context.getCurrentIterationId();
+        String id = vertex.getId().toString();
+        JsonObject step = step(id, vertex.getLabel(), iteration);
         if ("event".equals(vertex.getLabel())) {
-            if (context.getCurrentIterationId() == 1L) {
+            if (iteration == 1L) {
                 for (RowEdge edge : context.loadDynamicEdges(EdgeDirection.OUT)) {
                     if ("applies_to".equals(edge.getLabel())) {
-                        context.sendMessage(edge.getTargetId(),
-                            new TemporalMessage(TemporalGraphSchema.decode(payload)));
+                        if (control == null) {
+                            context.sendMessage(edge.getTargetId(),
+                                new TemporalMessage(TemporalGraphSchema.decode(payload)));
+                        } else {
+                            send(edge.getTargetId(), TemporalMessage.event(control.get("batchId").getAsString(),
+                                id, edge.getTargetId().toString(), TemporalGraphSchema.decode(payload)),
+                                control, step);
+                        }
+                        step.addProperty("active", true);
                     }
                 }
             }
+            emitStep(control, step);
             return;
         }
         FactKey key = FactKeyState.key(new TemporalJsonCodec().parseObject(
@@ -78,16 +100,156 @@ public final class TemporalBatchUdga implements AlgorithmUserFunction<Object, Te
                 throw new IllegalArgumentException("Seed belongs to another FactKey");
             }
         }
-        if (context.getCurrentIterationId() == 1L) {
+        step.addProperty("restoredEvents", state.getSnapshot().getEvents().size());
+        if (iteration == 1L) {
             context.take(ObjectRow.create(vertex.getId(), state.encode(),
                 updatedValues.isPresent() ? "PREVIOUS_ROW" : "SEED_ROW"));
         }
-        List<NormalizedMemoryEvent> events = new ArrayList<>();
-        while (messages.hasNext()) {
-            events.add(new TemporalJsonCodec().decodeEvent(messages.next().getEventJson()));
+        Set<String> seen = new TreeSet<>();
+        if (control != null && iteration > 1L && updatedValues.isPresent()) {
+            JsonArray saved = new TemporalJsonCodec().parseObject("{\"seen\":"
+                + updatedValues.get().getField(6, StringType.INSTANCE) + "}").getAsJsonArray("seen");
+            for (JsonElement item : saved) {
+                seen.add(item.getAsString());
+            }
         }
-        state = state.applyBatch(events);
-        context.updateVertexValue(state.toRow());
+        List<NormalizedMemoryEvent> events = new ArrayList<>();
+        Map<String, TemporalMessage> changes = new TreeMap<>();
+        while (messages.hasNext()) {
+            TemporalMessage message = messages.next();
+            if (control != null && (!control.get("batchId").getAsString().equals(message.getBatchId())
+                || !id.equals(message.getTarget()))) {
+                throw new IllegalArgumentException("Message belongs to another batch or recipient");
+            }
+            step.getAsJsonArray("received").add(message.toJson());
+            if (message.getEventJson() != null) {
+                events.add(new TemporalJsonCodec().decodeEvent(message.getEventJson()));
+            } else {
+                changes.put(message.token(), message);
+            }
+        }
+        if (control != null && control.has("fallbackIterationLimit")
+            && iteration > control.get("fallbackIterationLimit").getAsLong()) {
+            step.addProperty("active", step.getAsJsonArray("received").size() > 0);
+            step.addProperty("fallbackReason", "ITERATIONS");
+            step.addProperty("businessDigest", state.getDigest());
+            for (com.google.gson.JsonElement received : step.getAsJsonArray("received")) {
+                step.getAsJsonArray("pending").add(received);
+            }
+            emitStep(control, step);
+            return;
+        }
+        String previousDigest = state.getDigest();
+        if (!events.isEmpty()) {
+            state = state.applyBatch(events);
+            step.addProperty("replayedEvents", state.getSnapshot().getEvents().size());
+        }
+        boolean businessChanged = !previousDigest.equals(state.getDigest());
+        step.addProperty("businessChanged", businessChanged);
+        if (control != null) {
+            String batch = control.get("batchId").getAsString();
+            boolean viewChanged = iteration == 1L && control.get("viewChanged").getAsBoolean();
+            step.addProperty("viewChanged", viewChanged);
+            if (viewChanged) {
+                TemporalMessage change = TemporalMessage.change(batch, id, id, id,
+                    control.get("viewDigest").getAsString(), "VIEW_CHANGED");
+                changes.put(change.token(), change);
+            }
+            if (businessChanged) {
+                TemporalMessage change = TemporalMessage.change(batch, id, id, id,
+                    state.getDigest(), "STATE_CHANGED");
+                changes.put(change.token(), change);
+            }
+            Map<String, Object> neighbors = new TreeMap<>();
+            for (RowEdge edge : context.loadEdges(EdgeDirection.OUT)) {
+                if ("candidate".equals(edge.getLabel())) {
+                    neighbors.put(edge.getTargetId().toString(), edge.getTargetId());
+                }
+            }
+            for (TemporalMessage change : changes.values()) {
+                if (seen.add(change.token())) {
+                    for (Map.Entry<String, Object> neighbor : neighbors.entrySet()) {
+                        send(neighbor.getValue(), change.forward(id, neighbor.getKey()), control, step);
+                    }
+                }
+            }
+            step.addProperty("active", viewChanged || businessChanged
+                || step.getAsJsonArray("received").size() > 0);
+            step.addProperty("invalidationDigest", FactKeyState.digest(
+                TemporalPropagationPlan.strings(seen).toString()));
+            Object[] fields = Arrays.copyOf(((ObjectRow) state.toRow()).getFields(), 7);
+            fields[6] = TemporalPropagationPlan.strings(seen).toString();
+            context.updateVertexValue(ObjectRow.create(fields));
+        } else {
+            context.updateVertexValue(state.toRow());
+        }
+        step.addProperty("businessDigest", state.getDigest());
+        emitStep(control, step);
+    }
+
+    private JsonObject step(String id, String kind, long iteration) {
+        JsonObject value = new JsonObject();
+        value.addProperty("vertex", id);
+        value.addProperty("kind", kind);
+        value.addProperty("iteration", iteration);
+        value.addProperty("active", false);
+        value.addProperty("businessChanged", false);
+        value.addProperty("viewChanged", false);
+        value.addProperty("limitReached", false);
+        value.addProperty("replayedEvents", 0);
+        value.addProperty("restoredEvents", 0);
+        value.add("sent", new JsonArray());
+        value.add("received", new JsonArray());
+        value.add("pending", new JsonArray());
+        return value;
+    }
+
+    private void send(Object target, TemporalMessage message, JsonObject control, JsonObject step) {
+        if (context.getCurrentIterationId() >= control.get("maxIterations").getAsLong()) {
+            step.addProperty("limitReached", true);
+            step.getAsJsonArray("pending").add(message.toJson());
+        } else {
+            context.sendMessage(target, message);
+            step.getAsJsonArray("sent").add(message.toJson());
+        }
+    }
+
+    private void emitStep(JsonObject control, JsonObject step) {
+        if (control != null) {
+            step.addProperty("batchId", control.get("batchId").getAsString());
+            if ("fact_key".equals(step.get("kind").getAsString())) {
+                step.addProperty("viewDigest", control.get("viewDigest").getAsString());
+            }
+            Set<String> activation = new TreeSet<>();
+            if (step.get("viewChanged").getAsBoolean()) {
+                activation.add("VIEW_CHANGED");
+            }
+            for (JsonElement received : step.getAsJsonArray("received")) {
+                activation.add(received.getAsJsonObject().get("reason").getAsString());
+            }
+            if ("event".equals(step.get("kind").getAsString()) && step.get("active").getAsBoolean()) {
+                activation.add("SEED_EVENT");
+            }
+            JsonArray reasons = new JsonArray();
+            activation.forEach(value -> reasons.add(new com.google.gson.JsonPrimitive(value)));
+            step.add("activationReasons", reasons);
+            step.addProperty("stopReason", step.has("fallbackReason") ? "FALLBACK_REQUIRED"
+                : step.get("limitReached").getAsBoolean() ? "ITERATION_LIMIT"
+                : step.getAsJsonArray("sent").size() > 0 ? "PROPAGATED"
+                : step.get("active").getAsBoolean() ? "NO_NEW_OUTBOUND_TOKEN" : "NO_CHANGES");
+            for (String field : new String[] {"received", "sent", "pending"}) {
+                List<String> ordered = new ArrayList<>();
+                for (JsonElement message : step.getAsJsonArray(field)) {
+                    ordered.add(message.toString());
+                }
+                java.util.Collections.sort(ordered);
+                JsonArray canonical = new JsonArray();
+                ordered.forEach(value -> canonical.add(new TemporalJsonCodec().parseObject(value)));
+                step.add(field, canonical);
+            }
+            context.take(ObjectRow.create(step.get("vertex").getAsString(),
+                TemporalGraphSchema.encode(step.toString()), "TRACE"));
+        }
     }
 
     @Override
