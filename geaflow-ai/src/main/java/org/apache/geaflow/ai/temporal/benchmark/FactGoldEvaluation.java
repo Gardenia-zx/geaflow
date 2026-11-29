@@ -71,6 +71,102 @@ import org.apache.geaflow.ai.temporal.trace.QueryTrace;
 /** Runs hand-authored fact Gold through every production candidate strategy. */
 public final class FactGoldEvaluation {
 
+    /** Runs the same independent hand-authored expectations through the real coordinator. */
+    public static JsonObject evaluateUdga(Path goldDirectory, Path outputDirectory) throws Exception {
+        Files.createDirectories(outputDirectory);
+        JsonArray cases = new JsonArray();
+        int passed = 0;
+        for (String name : FIXTURES) {
+            final JsonObject fixture = CODEC.parseObject(new String(Files.readAllBytes(
+                goldDirectory.resolve(name + ".json")), StandardCharsets.UTF_8));
+            final CaseRun parsed = new CaseRun(fixture, RetrievalProfile.RULE_ONLY);
+            final org.apache.geaflow.ai.temporal.udga.BatchCoordinator coordinator =
+                new org.apache.geaflow.ai.temporal.udga.BatchCoordinator(outputDirectory.resolve(name));
+            final JsonObject result = new JsonObject();
+            result.addProperty("case", name);
+            final JsonArray batches = new JsonArray();
+            int start = 0;
+            try {
+                for (JsonElement item : fixture.getAsJsonArray("batches")) {
+                    JsonObject spec = item.getAsJsonObject();
+                    int end = spec.get("endExclusive").getAsInt();
+                    List<NormalizedMemoryEvent> attempted = new ArrayList<>();
+                    for (int index = start; index < end; index++) {
+                        attempted.add(parsed.normalize(text(fixture.getAsJsonArray("events")
+                            .get(index).getAsJsonObject(), "alias")));
+                    }
+                    final CanonicalSnapshot before = coordinator.getSnapshot();
+                    String errorCode = null;
+                    try {
+                        org.apache.geaflow.ai.temporal.udga.TemporalBatchResult commit = coordinator.applyBatch(
+                            attempted, new org.apache.geaflow.ai.temporal.udga.TemporalPropagation(
+                                RetrievalProfile.RULE_ONLY, Instant.parse("2024-01-01T00:00:00Z"),
+                                Instant.parse("2025-01-01T00:00:00Z"), 1, 20),
+                            new org.apache.geaflow.ai.temporal.udga.FallbackPolicy(1.0, 20, 1000));
+                        require("UDGA_LOCAL".equals(commit.toJson().get("method").getAsString()),
+                            "Manual Gold must execute actual Local Mode");
+                        final JsonArray expectedDecisions = spec.getAsJsonArray("decisions");
+                        require(expectedDecisions.size() == commit.getDecisionTraces().size(),
+                            "Manual decision count differs");
+                        for (int index = 0; index < expectedDecisions.size(); index++) {
+                            JsonObject decision = expectedDecisions.get(index).getAsJsonObject();
+                            JsonObject observed = commit.getDecisionTraces().get(index).toJson();
+                            require(parsed.normalize(text(decision, "event")).getEventId().equals(text(observed, "eventId"))
+                                && text(decision, "code").equals(text(observed, "code")),
+                                "Manual accepted/duplicate decision differs");
+                        }
+                        batches.add(commit.toJson());
+                    } catch (TemporalValidationException error) {
+                        errorCode = error.getCode().name();
+                    }
+                    require(java.util.Objects.equals(nullable(spec, "expectedFailure"), errorCode),
+                        "Wrong rejection at batch end " + end + ": " + errorCode);
+                    if (errorCode == null) {
+                        parsed.committed.addAll(attempted);
+                    } else {
+                        require(before.equals(coordinator.getSnapshot()), "Rejected batch changed committed state");
+                    }
+                    require(new SnapshotComparator().compare(new FullReplayOracle()
+                        .replayToSnapshot(parsed.committed), coordinator.getSnapshot()).isEquivalent(),
+                        "Oracle prefix mismatch at " + end);
+                    start = end;
+                }
+                require(start == fixture.getAsJsonArray("events").size(), "Unconsumed events");
+                require(new SnapshotComparator().compare(parsed.expectedSnapshot(), coordinator.getSnapshot())
+                    .isEquivalent(), "Hand-authored snapshot mismatch");
+                for (JsonElement item : fixture.getAsJsonObject("expected").getAsJsonArray("queries")) {
+                    JsonObject query = item.getAsJsonObject();
+                    final List<MemoryFactVersion> expected = new ArrayList<>();
+                    for (JsonElement alias : query.getAsJsonArray("versions")) {
+                        expected.add(parsed.version(parsed.definitions.get(alias.getAsString())));
+                    }
+                    expected.sort(QUERY_ORDER);
+                    String systemAt = nullable(query, "systemAt");
+                    require(expected.equals(coordinator.query(QueryMode.valueOf(text(query, "mode")),
+                        new FactKey(text(query, "subjectId"), text(query, "predicate"), text(query, "scope")),
+                        Instant.parse(text(query, "validAt")), systemAt == null ? null : Instant.parse(systemAt))
+                        .getVersions()), "Hand-authored query mismatch: " + query);
+                }
+                result.addProperty("passed", true);
+                passed++;
+            } catch (Exception error) {
+                result.addProperty("passed", false);
+                result.addProperty("error", error.toString());
+            }
+            result.add("batches", batches);
+            cases.add(result);
+            writeJson(outputDirectory.resolve(name + ".json"), result);
+        }
+        JsonObject report = new JsonObject();
+        report.addProperty("referenceKind", "HAND_AUTHORED_GOLD");
+        report.addProperty("caseCount", FIXTURES.size());
+        report.addProperty("passedCaseCount", passed);
+        report.addProperty("passed", passed == FIXTURES.size());
+        report.add("cases", cases);
+        writeJson(outputDirectory.resolve("report.json"), report);
+        return report;
+    }
+
     private static final TemporalJsonCodec CODEC = new TemporalJsonCodec();
     private static final int TOP_K = 1;
     private static final List<String> FIXTURES = Arrays.asList(

@@ -230,6 +230,8 @@ public final class ClimateFeverDataset {
         manifest.addProperty("rawSha256", actualSha256);
         manifest.addProperty("rawBytes", bytes.length);
         manifest.addProperty("license", "unknown");
+        manifest.addProperty("licenseReviewedOn", "2026-11-28");
+        manifest.addProperty("distributionPolicy", "METADATA_AND_PROCESSING_ONLY; no bundled raw or derived source text");
         manifest.addProperty("licenseSource", "https://huggingface.co/datasets/tdiggelm/climate_fever/blob/main/README.md");
         manifest.addProperty("licenseNote", "Author dataset card declares unknown; no dataset license in source repository");
         manifest.addProperty("attribution", "Diggelmann, Boyd-Graber, Bulian, Ciaramita, Leippold (2020), arXiv:2012.00614");

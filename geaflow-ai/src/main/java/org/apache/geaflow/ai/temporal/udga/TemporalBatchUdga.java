@@ -46,6 +46,7 @@ import org.apache.geaflow.dsl.common.data.impl.ObjectRow;
 import org.apache.geaflow.dsl.common.types.GraphSchema;
 import org.apache.geaflow.dsl.common.types.StructType;
 import org.apache.geaflow.dsl.common.types.TableField;
+import org.apache.geaflow.dsl.runtime.engine.GeaFlowAlgorithmDynamicRuntimeContext;
 import org.apache.geaflow.model.graph.edge.EdgeDirection;
 
 /** Event vertices dispatch a finite batch; FactKey vertices persist its complete timeline. */
@@ -64,7 +65,8 @@ public final class TemporalBatchUdga implements AlgorithmUserFunction<Object, Te
                         Iterator<TemporalMessage> messages) {
         String payload = vertex.getValue().getField(0, BinaryStringType.INSTANCE).toString();
         String encoded = vertex.getValue().getField(2, BinaryStringType.INSTANCE).toString();
-        JsonObject control = "-".equals(encoded) ? null : new TemporalJsonCodec().parseObject(
+        boolean audit = encoded.startsWith("audit:");
+        JsonObject control = "-".equals(encoded) || audit ? null : new TemporalJsonCodec().parseObject(
             TemporalGraphSchema.decode(encoded));
         long iteration = context.getCurrentIterationId();
         String id = vertex.getId().toString();
@@ -74,8 +76,16 @@ public final class TemporalBatchUdga implements AlgorithmUserFunction<Object, Te
                 for (RowEdge edge : context.loadDynamicEdges(EdgeDirection.OUT)) {
                     if ("applies_to".equals(edge.getLabel())) {
                         if (control == null) {
-                            context.sendMessage(edge.getTargetId(),
-                                new TemporalMessage(TemporalGraphSchema.decode(payload)));
+                            if ("audit:pulse".equals(encoded)) {
+                                context.sendMessage(edge.getTargetId(), TemporalMessage.change(
+                                    "audit:" + auditWindow(), id,
+                                    edge.getTargetId().toString(), id, "", "AUDIT_PULSE"));
+                            } else {
+                                context.sendMessage(edge.getTargetId(),
+                                    audit ? TemporalMessage.event(encoded, id, edge.getTargetId().toString(),
+                                        TemporalGraphSchema.decode(payload))
+                                        : new TemporalMessage(TemporalGraphSchema.decode(payload)));
+                            }
                         } else {
                             send(edge.getTargetId(), TemporalMessage.event(control.get("batchId").getAsString(),
                                 id, edge.getTargetId().toString(), TemporalGraphSchema.decode(payload)),
@@ -100,8 +110,9 @@ public final class TemporalBatchUdga implements AlgorithmUserFunction<Object, Te
                 throw new IllegalArgumentException("Seed belongs to another FactKey");
             }
         }
+        long auditWindow = audit ? auditWindow() : 0L;
         step.addProperty("restoredEvents", state.getSnapshot().getEvents().size());
-        if (iteration == 1L) {
+        if (iteration == 1L && !audit) {
             context.take(ObjectRow.create(vertex.getId(), state.encode(),
                 updatedValues.isPresent() ? "PREVIOUS_ROW" : "SEED_ROW"));
         }
@@ -114,6 +125,7 @@ public final class TemporalBatchUdga implements AlgorithmUserFunction<Object, Te
             }
         }
         List<NormalizedMemoryEvent> events = new ArrayList<>();
+        String auditBatch = null;
         Map<String, TemporalMessage> changes = new TreeMap<>();
         while (messages.hasNext()) {
             TemporalMessage message = messages.next();
@@ -122,6 +134,12 @@ public final class TemporalBatchUdga implements AlgorithmUserFunction<Object, Te
                 throw new IllegalArgumentException("Message belongs to another batch or recipient");
             }
             step.getAsJsonArray("received").add(message.toJson());
+            if (message.getBatchId().startsWith("audit:")) {
+                if (auditBatch != null && !auditBatch.equals(message.getBatchId())) {
+                    throw new IllegalArgumentException("Mixed audit windows");
+                }
+                auditBatch = message.getBatchId();
+            }
             if (message.getEventJson() != null) {
                 events.add(new TemporalJsonCodec().decodeEvent(message.getEventJson()));
             } else {
@@ -181,10 +199,34 @@ public final class TemporalBatchUdga implements AlgorithmUserFunction<Object, Te
             fields[6] = TemporalPropagationPlan.strings(seen).toString();
             context.updateVertexValue(ObjectRow.create(fields));
         } else {
+            step.addProperty("active", !events.isEmpty());
             context.updateVertexValue(state.toRow());
         }
         step.addProperty("businessDigest", state.getDigest());
+        if (auditBatch != null && !events.isEmpty()) {
+            if (Integer.parseInt(auditBatch.substring(6)) != auditWindow) {
+                throw new IllegalStateException("Audit Row did not advance through every window");
+            }
+            JsonObject result = new JsonObject();
+            result.addProperty("batch", Integer.parseInt(auditBatch.substring(6)));
+            result.addProperty("row", state.encode());
+            JsonObject decisions = new JsonObject();
+            org.apache.geaflow.ai.temporal.trace.TraceBuilder.replay(state.getSnapshot().getEvents())
+                .forEach(decisions::add);
+            result.add("decisions", decisions);
+            result.add("execution", step);
+            context.take(ObjectRow.create(id, TemporalGraphSchema.encode(result.toString()), "WINDOW_RESULT"));
+        }
         emitStep(control, step);
+    }
+
+    private long auditWindow() {
+        Object runtime = context;
+        if (!(runtime instanceof GeaFlowAlgorithmDynamicRuntimeContext)) {
+            throw new IllegalStateException("Window audit requires the real dynamic runtime context");
+        }
+        return ((GeaFlowAlgorithmDynamicRuntimeContext) runtime).getIncVCTraversalCtx()
+            .getRuntimeContext().getWindowId();
     }
 
     private JsonObject step(String id, String kind, long iteration) {
@@ -258,8 +300,20 @@ public final class TemporalBatchUdga implements AlgorithmUserFunction<Object, Te
             String payload = vertex.getValue().getField(0, BinaryStringType.INSTANCE).toString();
             FactKey key = FactKeyState.key(new TemporalJsonCodec().parseObject(
                 TemporalGraphSchema.decode(payload)));
-            context.take(ObjectRow.create(vertex.getId(),
-                FactKeyState.fromRow(key, updatedValues.get()).encode(), "RESULT"));
+            FactKeyState state = FactKeyState.fromRow(key, updatedValues.get());
+            String control = vertex.getValue().getField(2, BinaryStringType.INSTANCE).toString();
+            if (control.startsWith("audit:state:")) {
+                long window = auditWindow();
+                JsonObject summary = new JsonObject();
+                summary.addProperty("batch", window);
+                summary.add("key", new TemporalJsonCodec().factKeyToJson(key));
+                summary.addProperty("digest", state.getDigest());
+                context.take(ObjectRow.create(vertex.getId(), TemporalGraphSchema.encode(summary.toString()), "WINDOW_STATE"));
+                if (window != Integer.parseInt(control.substring("audit:state:".length()))) {
+                    return;
+                }
+            }
+            context.take(ObjectRow.create(vertex.getId(), state.encode(), "RESULT"));
         }
     }
 

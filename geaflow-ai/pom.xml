@@ -192,7 +192,7 @@
           <execution>
             <id>default-test</id>
             <configuration>
-              <excludedGroups>udga-packaged</excludedGroups>
+              <excludedGroups>udga-packaged,week12-acceptance</excludedGroups>
             </configuration>
           </execution>
           <execution>
@@ -249,4 +249,25 @@
       </plugin>
     </plugins>
   </build>
+
+  <profiles>
+    <profile>
+      <id>week12-acceptance</id>
+      <build>
+        <plugins>
+          <plugin>
+            <artifactId>maven-surefire-plugin</artifactId>
+            <executions>
+              <execution>
+                <id>default-test</id>
+                <configuration>
+                  <excludedGroups>udga-packaged</excludedGroups>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
 </project>
