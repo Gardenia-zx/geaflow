@@ -74,6 +74,7 @@ public final class BatchCoordinator {
     private final ReplayFunction oracle;
     private Commit committed;
     private JsonObject lastAttempt = new JsonObject();
+    private JsonObject lastProfile = new JsonObject();
 
     public BatchCoordinator(Path directory) {
         this(directory, stage -> { }, events -> new FullReplayOracle().replayToSnapshot(events));
@@ -106,6 +107,8 @@ public final class BatchCoordinator {
     private TemporalBatchResult commit(List<NormalizedMemoryEvent> events, TemporalPropagation propagation,
                                        FallbackPolicy policy, Path checkpoint) throws Exception {
         final long started = System.nanoTime();
+        TemporalExecutionProfile profile = new TemporalExecutionProfile();
+        lastProfile = profile.json();
         final JsonObject timings = new JsonObject();
         JsonObject attempt = new JsonObject();
         attempt.addProperty("revision", committed.revision);
@@ -125,18 +128,25 @@ public final class BatchCoordinator {
             ordered.sort(Comparator.comparing(NormalizedMemoryEvent::getRecordedAt)
                 .thenComparing(NormalizedMemoryEvent::getEventId));
             TemporalUdgaSession staged = TemporalUdgaSession.restore(directory, committed.session.checkpoint());
+            profile.lap("restoreWallNanos");
             CanonicalSnapshot result;
             JsonObject statistics;
             faults.at(Stage.BEFORE_LOCAL);
             final long localStarted = System.nanoTime();
             try {
                 result = staged.applyBatch(ordered, propagation, policy);
+                if (Boolean.getBoolean("temporal.benchmark.profile")) {
+                    lastProfile.add("session", staged.getLastProfile());
+                }
                 timings.addProperty("localAttemptNanos", System.nanoTime() - localStarted);
                 statistics = staged.getLastExecution().toJson();
                 attempt.add("statistics", statistics);
                 faults.at(Stage.AFTER_LOCAL);
             } catch (FallbackRequired required) {
                 fallback = required;
+                if (Boolean.getBoolean("temporal.benchmark.profile")) {
+                    lastProfile.add("session", staged.getLastProfile());
+                }
                 timings.addProperty("localAttemptNanos", System.nanoTime() - localStarted);
                 statistics = staged.getLastExecution().toJson();
                 attempt.add("statistics", statistics);
@@ -160,6 +170,7 @@ public final class BatchCoordinator {
                 faults.at(Stage.AFTER_FALLBACK);
             }
             statistics.addProperty("published", true);
+            profile.lap("localAndFallbackWallNanos");
             statistics.add("policy", policy.toJson());
             statistics.addProperty("decisionAt", "POST_LOCAL_PRE_PUBLICATION");
             String method = fallback == null ? "UDGA_LOCAL" : "FULL_REPLAY_ORACLE";
@@ -184,6 +195,7 @@ public final class BatchCoordinator {
                     changed ? "ACCEPTED" : "DUPLICATE_NOOP", method, status));
             }
             timings.addProperty("semanticTraceNanos", System.nanoTime() - tracesStarted);
+            profile.lap("traceWallNanos");
             timings.addProperty("prePublicationNanos", System.nanoTime() - started);
             JsonObject report = new JsonObject();
             report.addProperty("schemaVersion", NormalizedMemoryEvent.SCHEMA_VERSION);
@@ -211,6 +223,7 @@ public final class BatchCoordinator {
             }
             committed = next;
             lastAttempt = successful;
+            profile.lap("publicationWallNanos");
             return batch;
         } catch (Exception failure) {
             attempt.addProperty("status", failure instanceof TemporalValidationException ? "REJECTED" : "FAILED");
@@ -247,6 +260,10 @@ public final class BatchCoordinator {
 
     public synchronized JsonObject getLastAttempt() {
         return CODEC.parseObject(lastAttempt.toString());
+    }
+
+    public synchronized JsonObject getLastProfile() {
+        return CODEC.parseObject(lastProfile.toString());
     }
 
     public synchronized JsonObject getCommittedExecution() {

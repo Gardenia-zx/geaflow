@@ -52,6 +52,7 @@ public final class TemporalUdgaSession {
     private CanonicalSnapshot snapshot = combine(states);
 
     private AffectedTracker lastExecution = AffectedTracker.collect(java.util.Collections.emptyList(), 0, 0);
+    private JsonObject lastProfile = new JsonObject();
 
     public TemporalUdgaSession(Path workDirectory) {
         this.workDirectory = java.util.Objects.requireNonNull(workDirectory, "workDirectory");
@@ -69,6 +70,7 @@ public final class TemporalUdgaSession {
 
     synchronized CanonicalSnapshot applyBatch(List<NormalizedMemoryEvent> events,
                                                TemporalPropagation propagation, FallbackPolicy policy) throws Exception {
+        final TemporalExecutionProfile profile = new TemporalExecutionProfile();
         IncrementalTemporalIntegrator validation = new IncrementalTemporalIntegrator();
         validation.applyBatch(snapshot.getEvents());
         List<EventLedgerDecision> decisions = validation.applyBatch(events);
@@ -108,11 +110,21 @@ public final class TemporalUdgaSession {
                 org.apache.geaflow.ai.temporal.candidate.RetrievalProfile.RULE_BM25,
                 validAt, systemAt, 10, 64);
         }
+        profile.lap("preflightWallNanos");
         TemporalPropagationPlan plan = TemporalPropagationPlan.build(snapshot, validated, accepted, propagation);
         if (policy != null) {
             plan.withFallbackIterationLimit(policy.getMaxIterations());
         }
+        profile.lap("candidatePlanningWallNanos");
+        lastProfile = profile.json();
         if (accepted.isEmpty()) {
+            if (Boolean.getBoolean("temporal.benchmark.profile")) {
+                lastProfile.addProperty("workerProcessCalls", 0);
+                lastProfile.addProperty("workerCpuSupportedCalls", 0);
+                lastProfile.addProperty("workerProcessCpuNanos", 0);
+                lastProfile.addProperty("workerProcessWallNanos", 0);
+                lastProfile.addProperty("workerCoverage", "NO_LOCAL_JOB_DUPLICATE_BATCH");
+            }
             lastExecution = AffectedTracker.collect(java.util.Collections.emptyList(),
                 plan.getGraphVertices(), plan.getFactKeys()).withPlan(plan).withPublication(true);
             return snapshot;
@@ -122,6 +134,30 @@ public final class TemporalUdgaSession {
         Files.createDirectories(workDirectory);
         Path attempt = Files.createTempDirectory(workDirectory, "batch-");
         List<String> rows = TemporalLocalRunner.run(attempt, seeds, accepted, -1, plan);
+        profile.lap("localJobWallNanos");
+        if (Boolean.getBoolean("temporal.benchmark.profile")) {
+            long calls = 0;
+            long supported = 0;
+            long cpu = 0;
+            long wall = 0;
+            for (String row : rows) {
+                String[] fields = row.split(",", -1);
+                if (fields.length == 3 && "PROFILE".equals(fields[2])) {
+                    JsonObject sample = new TemporalJsonCodec().parseObject(TemporalGraphSchema.decode(fields[1]));
+                    calls++;
+                    wall += sample.get("wallNanos").getAsLong();
+                    if (!sample.get("cpuNanos").isJsonNull()) {
+                        supported++;
+                        cpu += sample.get("cpuNanos").getAsLong();
+                    }
+                }
+            }
+            lastProfile.addProperty("workerProcessCalls", calls);
+            lastProfile.addProperty("workerCpuSupportedCalls", supported);
+            lastProfile.addProperty("workerProcessCpuNanos", calls == supported && calls > 0 ? cpu : null);
+            lastProfile.addProperty("workerProcessWallNanos", calls > 0 ? wall : null);
+            lastProfile.addProperty("workerCoverage", "PROCESS_CALLBACKS_ONLY; excludes init/finish/runtime/IO");
+        }
         lastExecution = AffectedTracker.collect(rows, plan.getGraphVertices(), plan.getFactKeys())
             .withPlan(plan).withPublication(false);
         Map<FactKey, FactKeyState> staged = new TreeMap<>(states);
@@ -153,6 +189,7 @@ public final class TemporalUdgaSession {
             }
         }
         if (policy != null) {
+            profile.lap("assemblyAndValidationWallNanos");
             java.util.Optional<FallbackRequired> request = policy.evaluate(lastExecution.toJson());
             if (request.isPresent()) {
                 throw request.get().withContext(validated.getEvents(), propagation);
@@ -170,6 +207,10 @@ public final class TemporalUdgaSession {
 
     public synchronized AffectedTracker getLastExecution() {
         return lastExecution;
+    }
+
+    public synchronized JsonObject getLastProfile() {
+        return new TemporalJsonCodec().parseObject(lastProfile.toString());
     }
 
     public synchronized CanonicalSnapshot getSnapshot() {

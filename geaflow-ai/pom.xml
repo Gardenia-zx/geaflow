@@ -203,6 +203,7 @@
               <argLine>${coverageAgent} ${extraJavaTestArgs}</argLine>
               <includes>
                 <include>**/TemporalUdgaIntegrationTest.java</include>
+                <include>**/TemporalWeek13BenchmarkIntegrationTest.java</include>
               </includes>
               <groups>udga-packaged</groups>
               <failIfNoSpecifiedTests>true</failIfNoSpecifiedTests>

@@ -63,6 +63,26 @@ public final class TemporalBatchUdga implements AlgorithmUserFunction<Object, Te
     @Override
     public void process(RowVertex vertex, Optional<Row> updatedValues,
                         Iterator<TemporalMessage> messages) {
+        if (!Boolean.getBoolean("temporal.benchmark.profile")) {
+            processBusiness(vertex, updatedValues, messages);
+            return;
+        }
+        long cpu = TemporalExecutionProfile.cpu();
+        long wall = System.nanoTime();
+        try {
+            processBusiness(vertex, updatedValues, messages);
+        } finally {
+            long elapsedCpu = TemporalExecutionProfile.cpu();
+            JsonObject profile = new JsonObject();
+            profile.addProperty("iteration", context.getCurrentIterationId());
+            profile.addProperty("wallNanos", System.nanoTime() - wall);
+            profile.addProperty("cpuNanos", cpu < 0 || elapsedCpu < 0 ? null : elapsedCpu - cpu);
+            context.take(ObjectRow.create(vertex.getId(), TemporalGraphSchema.encode(profile.toString()), "PROFILE"));
+        }
+    }
+
+    private void processBusiness(RowVertex vertex, Optional<Row> updatedValues,
+                                 Iterator<TemporalMessage> messages) {
         String payload = vertex.getValue().getField(0, BinaryStringType.INSTANCE).toString();
         String encoded = vertex.getValue().getField(2, BinaryStringType.INSTANCE).toString();
         boolean audit = encoded.startsWith("audit:");

@@ -117,56 +117,67 @@ final class TemporalLocalRunner {
         Files.write(directory.resolve("candidates.csv"), plan == null
             ? java.util.Collections.emptyList() : plan.getEdges(), StandardCharsets.UTF_8);
         Environment environment = null;
-        try {
-            environment = EnvironmentFactory.onLocalEnvironment();
-            Map<String, String> config = new HashMap<>();
-            config.put(DSLConfigKeys.GEAFLOW_DSL_QUERY_PATH.getKey(),
-                FileConstants.PREFIX_JAVA_RESOURCE + "/temporal/temporal_business.sql");
-            config.put(ExecutionConfigKeys.JOB_APP_NAME.getKey(), "TemporalBusinessUdga");
-            config.put(ExecutionConfigKeys.JOB_WORK_PATH.getKey(), directory.resolve("work").toString());
-            config.put(FileConfigKeys.ROOT.getKey(), directory.resolve("state").toString());
-            if (audit) {
-                // Audited RULE_ONLY delivery is one hop; the third round verifies quiescence.
-                config.put(DSLConfigKeys.GEAFLOW_DSL_MAX_TRAVERSAL.getKey(), "3");
-            } else if (plan != null) {
-                config.put(DSLConfigKeys.GEAFLOW_DSL_MAX_TRAVERSAL.getKey(),
-                    String.valueOf(plan.getOptions().getMaxIterations() + 1L));
-            }
-            environment.getEnvironmentContext().withConfig(config);
-            GQLPipeLine pipeline = new GQLPipeLine(environment, 0);
-            pipeline.setPipelineHook(new Inputs(directory, audit ? windowSize + states.size() : windowSize));
-            pipeline.execute();
-            List<String> rows = new ArrayList<>();
-            Map<String, String> finalAuditRows = new java.util.TreeMap<>();
-            try (Stream<Path> paths = Files.walk(directory.resolve("results"))) {
-                for (Path path : (Iterable<Path>) paths.filter(Files::isRegularFile)::iterator) {
-                    if (!path.getFileName().toString().startsWith(".")) {
-                        if (audit) {
-                            try (Stream<String> lines = Files.lines(path, StandardCharsets.UTF_8)) {
-                                lines.forEach(line -> {
-                                    if (line.endsWith(",WINDOW_RESULT") || line.endsWith(",WINDOW_STATE")) {
-                                        rows.add(line);
-                                    } else if (line.endsWith(",RESULT")) {
-                                        finalAuditRows.put(line.substring(0, line.indexOf(',')), line);
-                                    }
-                                });
+        try (LocalModeResources resources = new LocalModeResources()) {
+            try {
+                environment = EnvironmentFactory.onLocalEnvironment();
+                Map<String, String> config = new HashMap<>();
+                config.put(DSLConfigKeys.GEAFLOW_DSL_QUERY_PATH.getKey(),
+                    FileConstants.PREFIX_JAVA_RESOURCE + "/temporal/temporal_business.sql");
+                config.put(ExecutionConfigKeys.JOB_APP_NAME.getKey(), "TemporalBusinessUdga");
+                config.put(ExecutionConfigKeys.JOB_WORK_PATH.getKey(), directory.resolve("work").toString());
+                config.put(FileConfigKeys.ROOT.getKey(), directory.resolve("state").toString());
+                if (Boolean.getBoolean("temporal.benchmark.profile")) {
+                    config.put(DSLConfigKeys.GEAFLOW_DSL_TABLE_PARALLELISM.getKey(), "1");
+                    config.put(DSLConfigKeys.GEAFLOW_DSL_SOURCE_PARALLELISM.getKey(), "1");
+                    config.put(ExecutionConfigKeys.CONTAINER_WORKER_NUM.getKey(), "16");
+                    com.google.gson.JsonObject applied = new com.google.gson.JsonObject();
+                    new java.util.TreeMap<>(config).forEach(applied::addProperty);
+                    Files.write(directory.resolve("applied-config.json"),
+                        java.util.Collections.singletonList(applied.toString()), StandardCharsets.UTF_8);
+                }
+                if (audit) {
+                    // Audited RULE_ONLY delivery is one hop; the third round verifies quiescence.
+                    config.put(DSLConfigKeys.GEAFLOW_DSL_MAX_TRAVERSAL.getKey(), "3");
+                } else if (plan != null) {
+                    config.put(DSLConfigKeys.GEAFLOW_DSL_MAX_TRAVERSAL.getKey(),
+                        String.valueOf(plan.getOptions().getMaxIterations() + 1L));
+                }
+                environment.getEnvironmentContext().withConfig(config);
+                GQLPipeLine pipeline = new GQLPipeLine(environment, 0);
+                pipeline.setPipelineHook(new Inputs(directory, audit ? windowSize + states.size() : windowSize));
+                pipeline.execute();
+                List<String> rows = new ArrayList<>();
+                Map<String, String> finalAuditRows = new java.util.TreeMap<>();
+                try (Stream<Path> paths = Files.walk(directory.resolve("results"))) {
+                    for (Path path : (Iterable<Path>) paths.filter(Files::isRegularFile)::iterator) {
+                        if (!path.getFileName().toString().startsWith(".")) {
+                            if (audit) {
+                                try (Stream<String> lines = Files.lines(path, StandardCharsets.UTF_8)) {
+                                    lines.forEach(line -> {
+                                        if (line.endsWith(",WINDOW_RESULT") || line.endsWith(",WINDOW_STATE")) {
+                                            rows.add(line);
+                                        } else if (line.endsWith(",RESULT")) {
+                                            finalAuditRows.put(line.substring(0, line.indexOf(',')), line);
+                                        }
+                                    });
+                                }
+                            } else {
+                                rows.addAll(Files.readAllLines(path, StandardCharsets.UTF_8));
                             }
-                        } else {
-                            rows.addAll(Files.readAllLines(path, StandardCharsets.UTF_8));
                         }
                     }
                 }
-            }
-            rows.addAll(finalAuditRows.values());
-            return rows;
-        } finally {
-            try {
-                if (environment != null) {
-                    environment.shutdown();
-                }
+                rows.addAll(finalAuditRows.values());
+                return rows;
             } finally {
-                ClusterMetaStore.close();
-                ScheduledWorkerManagerFactory.clear();
+                try {
+                    if (environment != null) {
+                        environment.shutdown();
+                    }
+                } finally {
+                    ClusterMetaStore.close();
+                    ScheduledWorkerManagerFactory.clear();
+                }
             }
         }
     }
@@ -190,6 +201,12 @@ final class TemporalLocalRunner {
 
         @Override
         public void beforeExecute(QueryClient client, QueryContext context) {
+            if (Boolean.getBoolean("temporal.benchmark.profile")) {
+                context.setTraversalParallelism(1);
+                if (context.getTraversalParallelism() != 1) {
+                    throw new IllegalStateException("Benchmark traversal parallelism was not applied");
+                }
+            }
         }
 
         @Override
