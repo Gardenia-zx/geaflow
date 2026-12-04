@@ -19,9 +19,15 @@
 
 package org.apache.geaflow.ai.temporal.benchmark;
 
+import com.baidu.brpc.server.RpcServer;
+import com.baidu.brpc.server.RpcServerOptions;
 import com.google.gson.JsonObject;
+import java.io.File;
 import java.io.IOException;
+import java.io.StringWriter;
 import java.lang.reflect.Field;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -31,18 +37,34 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.jar.Attributes;
+import java.util.jar.JarOutputStream;
+import java.util.jar.Manifest;
 import org.apache.geaflow.ai.temporal.api.QueryMode;
 import org.apache.geaflow.ai.temporal.benchmark.TemporalBenchmarkMethods.Method;
 import org.apache.geaflow.ai.temporal.benchmark.TemporalBenchmarkMethods.Session;
 import org.apache.geaflow.ai.temporal.codec.TemporalJsonCodec;
+import org.apache.geaflow.ai.temporal.oracle.FullReplayOracle;
+import org.apache.geaflow.ai.temporal.semantics.CanonicalSnapshot;
 import org.apache.geaflow.ai.temporal.semantics.NormalizedMemoryEvent;
+import org.apache.geaflow.ai.temporal.trace.TraceBuilder;
 import org.apache.geaflow.ai.temporal.udga.BatchCoordinator;
 import org.apache.geaflow.cluster.rpc.RpcEndpointRefFactory;
+import org.apache.geaflow.common.utils.IdGenerator;
 import org.apache.hadoop.fs.FileSystem;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Tag;
@@ -57,6 +79,179 @@ public class TemporalWeek13BenchmarkIntegrationTest {
 
     @TempDir(cleanup = CleanupMode.ON_SUCCESS)
     Path directory;
+
+    @Test
+    public void idGeneratorWaitsForClockRecoveryWithoutReusingIds() {
+        long now = 1790000000000L;
+        long[] clock = {now, now, now - 945, now - 178, now, now + 1};
+        AtomicInteger reads = new AtomicInteger();
+        IdGenerator generator = new IdGenerator(7) {
+            @Override
+            protected long currentTimeMillis() {
+                return clock[Math.min(reads.getAndIncrement(), clock.length - 1)];
+            }
+        };
+        long first = generator.nextId();
+        long second = generator.nextId();
+        long recovered = generator.nextId();
+        Assertions.assertEquals(first + 1, second);
+        Assertions.assertTrue(recovered > second);
+        Assertions.assertEquals(7, (recovered >>> 6) & 65535);
+        Assertions.assertEquals(0, recovered & 63);
+        Assertions.assertTrue(reads.get() >= clock.length);
+    }
+
+    @Test
+    public void interruptedSequenceOverflowDoesNotConsumeOrReuseAnId() throws Exception {
+        AtomicLong clock = new AtomicLong(1790000000000L);
+        AtomicInteger reads = new AtomicInteger();
+        CountDownLatch waiting = new CountDownLatch(1);
+        IdGenerator generator = new IdGenerator(7) {
+            @Override
+            protected long currentTimeMillis() {
+                if (reads.incrementAndGet() > 64) {
+                    waiting.countDown();
+                }
+                return clock.get();
+            }
+        };
+        long last = -1;
+        for (int index = 0; index < 64; index++) {
+            long next = generator.nextId();
+            Assertions.assertTrue(next > last);
+            last = next;
+        }
+        AtomicBoolean retainedInterrupt = new AtomicBoolean();
+        FutureTask<Long> task = new FutureTask<>(() -> {
+            try {
+                return generator.nextId();
+            } catch (IllegalStateException failure) {
+                retainedInterrupt.set(Thread.currentThread().isInterrupted());
+                throw failure;
+            }
+        });
+        Thread worker = new Thread(task, "id-sequence-overflow");
+        try {
+            worker.start();
+            Assertions.assertTrue(waiting.await(2, TimeUnit.SECONDS));
+            worker.interrupt();
+            worker.join(2000);
+            Assertions.assertFalse(worker.isAlive(), "Clock recovery must be interruptible");
+            ExecutionException failure = Assertions.assertThrows(ExecutionException.class, task::get);
+            Assertions.assertTrue(failure.getCause() instanceof IllegalStateException);
+            Assertions.assertTrue(retainedInterrupt.get());
+            Thread.currentThread().interrupt();
+            try {
+                Assertions.assertThrows(IllegalStateException.class, generator::nextId);
+            } finally {
+                Thread.interrupted();
+            }
+            clock.incrementAndGet();
+            Assertions.assertTrue(generator.nextId() > last);
+        } finally {
+            clock.incrementAndGet();
+            worker.interrupt();
+            worker.join(2000);
+        }
+    }
+
+    @Test
+    public void streamedSnapshotPreservesCanonicalBytesAndDigest() throws Exception {
+        TemporalJsonCodec codec = new TemporalJsonCodec();
+        List<NormalizedMemoryEvent> events = SyntheticEventGenerator.generate(261450009L, 1000).getEvents();
+        for (int count : new int[] {1, 24, 1000}) {
+            CanonicalSnapshot snapshot = new FullReplayOracle().replayToSnapshot(events.subList(0, count));
+            StringWriter streamed = new StringWriter();
+            codec.writeSnapshot(snapshot, streamed);
+            String legacy = codec.snapshotToJson(snapshot).toString();
+            Assertions.assertEquals(legacy, streamed.toString());
+            Assertions.assertEquals(ClimateFeverDataset.sha256(legacy.getBytes(StandardCharsets.UTF_8)),
+                TemporalBenchmarkMetrics.digest(snapshot));
+        }
+        JsonObject special = codec.eventToJson(events.get(0));
+        special.getAsJsonObject("value").addProperty("value", "<>&\"\\\n中文\uD83D\uDE00\u2028");
+        special.remove("payloadHash");
+        CanonicalSnapshot snapshot = new FullReplayOracle().replayToSnapshot(
+            Collections.singletonList(codec.decodeEvent(special)));
+        StringWriter streamed = new StringWriter();
+        codec.writeSnapshot(snapshot, streamed);
+        Assertions.assertEquals(codec.snapshotToJson(snapshot).toString(), streamed.toString());
+        Assertions.assertEquals(ClimateFeverDataset.sha256(streamed.toString().getBytes(StandardCharsets.UTF_8)),
+            TemporalBenchmarkMetrics.digest(snapshot));
+    }
+
+    @Test
+    public void traceOptimizationPreservesPreviouslyFrozenExplanations() {
+        String[] expected = {"225c6ebe78728774203cf7a97b980db91116e95a184a1752a58550781fcba887",
+            "2ca3821c9939cbee7ffad2fd2a63e0ab26937eb9584f1867a123c04e3e6ddade",
+            "1352ae88cb85f4ff2f226fce6aabfe9210bf805ed6494a9cf38cf512f7ee2f78"};
+        int index = 0;
+        for (int count : new int[] {24, 100, 1000}) {
+            JsonObject traces = new JsonObject();
+            new TreeMap<>(TraceBuilder.replay(SyntheticEventGenerator.generate(261450009L, 1000)
+                .getEvents().subList(0, count))).forEach(traces::add);
+            Assertions.assertEquals(expected[index++],
+                ClimateFeverDataset.sha256(traces.toString().getBytes(StandardCharsets.UTF_8)));
+        }
+        List<NormalizedMemoryEvent> events = SyntheticEventGenerator.generate(261450009L, 1000).getEvents();
+        JsonObject reused = new TemporalJsonCodec().eventToJson(events.get(0));
+        reused.addProperty("scope", "another-key");
+        reused.remove("payloadHash");
+        Assertions.assertThrows(IllegalArgumentException.class, () -> TraceBuilder.replay(Arrays.asList(
+            events.get(0), new TemporalJsonCodec().decodeEvent(reused))));
+    }
+
+    @Test
+    public void snapshotDigestFitsBoundedHeap() throws Exception {
+        runTestProbe("digest-memory", null);
+    }
+
+    private void runTestProbe(String operation, Path deliveredJar) throws Exception {
+        Manifest manifest = new Manifest();
+        manifest.getMainAttributes().put(Attributes.Name.MANIFEST_VERSION, "1.0");
+        StringBuilder classpath = new StringBuilder();
+        for (String entry : System.getProperty("surefire.test.class.path",
+            System.getProperty("java.class.path")).split(java.util.regex.Pattern.quote(File.pathSeparator))) {
+            classpath.append(Paths.get(entry).toAbsolutePath().toUri().toASCIIString()).append(' ');
+        }
+        manifest.getMainAttributes().put(Attributes.Name.CLASS_PATH, classpath.toString().trim());
+        Path bootstrap = directory.resolve("digest-classpath.jar");
+        try (JarOutputStream archive = new JarOutputStream(Files.newOutputStream(bootstrap), manifest)) {
+            // A manifest avoids the Windows command-line length limit.
+        }
+        Path log = directory.resolve(operation + ".log");
+        String probeClasspath = (deliveredJar == null ? "" : deliveredJar.toString() + File.pathSeparator) + bootstrap;
+        Process child = new ProcessBuilder(Paths.get(System.getProperty("java.home"), "bin", "java").toString(),
+            "-Xmx256m", "-cp", probeClasspath, getClass().getName(), operation)
+            .redirectErrorStream(true).redirectOutput(log.toFile()).start();
+        try {
+            Assertions.assertTrue(child.waitFor(60, TimeUnit.SECONDS), "Digest probe timed out: " + log);
+            Assertions.assertEquals(0, child.exitValue(), "See " + log);
+        } finally {
+            if (child.isAlive()) {
+                child.destroyForcibly();
+                child.waitFor();
+            }
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        if (args.length == 1 && "id-clock".equals(args[0])) {
+            TemporalWeek13BenchmarkIntegrationTest test = new TemporalWeek13BenchmarkIntegrationTest();
+            test.idGeneratorWaitsForClockRecoveryWithoutReusingIds();
+            test.interruptedSequenceOverflowDoesNotConsumeOrReuseAnId();
+            return;
+        }
+        if (args.length != 1 || !"digest-memory".equals(args[0])) {
+            throw new IllegalArgumentException("Use digest-memory or id-clock");
+        }
+        CanonicalSnapshot snapshot = new FullReplayOracle().replayToSnapshot(
+            SyntheticEventGenerator.generate(261450009L, 10000).getEvents());
+        if (!"2ab7a21a690659b8a59a476fb7a87873094bd300bd8b9268a555a78aabed04a2".equals(
+            TemporalBenchmarkMetrics.digest(snapshot))) {
+            throw new AssertionError("Canonical digest changed");
+        }
+    }
 
     @Test
     public void lossyMethodsPreserveLedgerAndDeclareUnsupportedQueries() throws Exception {
@@ -190,10 +385,19 @@ public class TemporalWeek13BenchmarkIntegrationTest {
             new org.apache.hadoop.conf.Configuration());
         Thread unrelatedHook = new Thread(() -> { }, "week13-unrelated-hook");
         Runtime.getRuntime().addShutdownHook(unrelatedHook);
-        try {
+        java.lang.reflect.Constructor<?> resourceScope = Class.forName(
+            "org.apache.geaflow.ai.temporal.udga.LocalModeResources").getDeclaredConstructor();
+        resourceScope.setAccessible(true);
+        try (ServerSocket unrelatedServer = new ServerSocket(0);
+             AutoCloseable fixtureResources = (AutoCloseable) resourceScope.newInstance()) {
+            RpcServerOptions options = new RpcServerOptions();
+            options.setGlobalThreadPoolSharing(true);
+            RpcServer unrelatedRpc = new RpcServer(0, options);
+            unrelatedRpc.start();
             Map<Object, Object> files = uniqueFileSystems();
             Map<Thread, Thread> hooks = localJobHooks();
             Map<Object, Object> refs = rpcRefs();
+            Set<String> listeners = null;
             Map<String, NormalizedMemoryEvent> unique = new LinkedHashMap<>();
             for (NormalizedMemoryEvent event : SyntheticEventGenerator.generate(261450009L, 1000).getEvents()) {
                 unique.putIfAbsent(event.getEventId(), event);
@@ -210,6 +414,16 @@ public class TemporalWeek13BenchmarkIntegrationTest {
                     Assertions.assertEquals(files, uniqueFileSystems(), "Completed jobs retain unique Hadoop instances");
                     Assertions.assertEquals(hooks, localJobHooks(), "Completed jobs retain shutdown hooks");
                     Assertions.assertEquals(refs, rpcRefs(), "Completed jobs retain RPC clients");
+                    if (listeners == null) {
+                        // ShuffleService initializes one shared listener on the first job.
+                        listeners = listeningSockets();
+                    } else {
+                        Assertions.assertEquals(listeners, listeningSockets(), "Completed jobs retain listening sockets");
+                    }
+                    Assertions.assertFalse(unrelatedServer.isClosed());
+                    try (Socket connection = new Socket("127.0.0.1", unrelatedRpc.getPort())) {
+                        Assertions.assertTrue(connection.isConnected(), "Preexisting shared RPC listener was closed");
+                    }
                     Assertions.assertTrue(allHooks().containsKey(unrelatedHook));
                     Assertions.assertTrue(uniqueFileSystems().containsValue(unrelated));
                 }
@@ -224,6 +438,32 @@ public class TemporalWeek13BenchmarkIntegrationTest {
         Field field = type.getDeclaredField(name);
         field.setAccessible(true);
         return field.get(owner);
+    }
+
+    private static Set<String> listeningSockets() throws IOException {
+        Set<String> inodes = new HashSet<>();
+        try (java.util.stream.Stream<Path> files = Files.list(Paths.get("/proc/self/fd"))) {
+            for (Path file : (Iterable<Path>) files::iterator) {
+                try {
+                    String target = Files.readSymbolicLink(file).toString();
+                    if (target.startsWith("socket:[")) {
+                        inodes.add(target.substring(8, target.length() - 1));
+                    }
+                } catch (java.nio.file.NoSuchFileException ignored) {
+                    // Another thread may close an FD while it is being enumerated.
+                }
+            }
+        }
+        Set<String> listeners = new HashSet<>();
+        for (String table : Arrays.asList("/proc/net/tcp", "/proc/net/tcp6")) {
+            for (String line : Files.readAllLines(Paths.get(table), StandardCharsets.UTF_8)) {
+                String[] columns = line.trim().split("\\s+");
+                if (columns.length > 9 && "0A".equals(columns[3]) && inodes.contains(columns[9])) {
+                    listeners.add(columns[1]);
+                }
+            }
+        }
+        return listeners;
     }
 
     private static Map<Object, Object> uniqueFileSystems() throws Exception {
@@ -303,6 +543,7 @@ public class TemporalWeek13BenchmarkIntegrationTest {
     public void deliveredJarRunsAllFourMethodsInIsolatedJvms() throws Exception {
         Path jar = Paths.get(System.getProperty("temporal.udga.jar"));
         Assertions.assertTrue(Files.isRegularFile(jar));
+        runTestProbe("id-clock", jar);
         Path output = directory.resolve("packaged-smoke");
         Path log = directory.resolve("packaged-smoke.log");
         Process child = new ProcessBuilder(Paths.get(System.getProperty("java.home"), "bin", "java").toString(),

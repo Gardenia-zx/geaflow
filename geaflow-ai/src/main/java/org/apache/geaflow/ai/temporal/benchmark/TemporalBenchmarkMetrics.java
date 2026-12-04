@@ -19,10 +19,18 @@
 
 package org.apache.geaflow.ai.temporal.benchmark;
 
+import com.google.common.io.BaseEncoding;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
+import java.io.BufferedWriter;
+import java.io.IOException;
+import java.io.OutputStreamWriter;
+import java.io.Writer;
 import java.nio.charset.StandardCharsets;
+import java.security.DigestOutputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -31,6 +39,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import org.apache.commons.io.output.NullOutputStream;
 import org.apache.geaflow.ai.temporal.codec.TemporalJsonCodec;
 import org.apache.geaflow.ai.temporal.model.FactKey;
 import org.apache.geaflow.ai.temporal.model.MemoryFactVersion;
@@ -77,7 +86,16 @@ public final class TemporalBenchmarkMetrics {
     }
 
     public static String digest(CanonicalSnapshot snapshot) {
-        return ClimateFeverDataset.sha256(CODEC.snapshotToJson(snapshot).toString().getBytes(StandardCharsets.UTF_8));
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            try (Writer output = new BufferedWriter(new OutputStreamWriter(
+                new DigestOutputStream(NullOutputStream.NULL_OUTPUT_STREAM, digest), StandardCharsets.UTF_8))) {
+                CODEC.writeSnapshot(snapshot, output);
+            }
+            return BaseEncoding.base16().lowerCase().encode(digest.digest());
+        } catch (IOException | NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("Cannot digest canonical snapshot", exception);
+        }
     }
 
     public static String answer(CanonicalSnapshot snapshot, TemporalBenchmarkQueries.Query query,

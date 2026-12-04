@@ -28,8 +28,10 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
 import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonToken;
+import com.google.gson.stream.JsonWriter;
 import java.io.IOException;
 import java.io.StringReader;
+import java.io.Writer;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -175,6 +177,32 @@ public final class TemporalJsonCodec {
         }
         json.add("relations", relations);
         return json;
+    }
+
+    /** Writes the same canonical bytes without retaining a complete JSON tree or string. */
+    public void writeSnapshot(CanonicalSnapshot snapshot, Writer target) throws IOException {
+        Objects.requireNonNull(snapshot, "snapshot");
+        JsonWriter json = new JsonWriter(Objects.requireNonNull(target, "target"));
+        json.setSerializeNulls(true);
+        json.beginObject().name("schemaVersion").value(NormalizedMemoryEvent.SCHEMA_VERSION);
+        json.name("events").beginArray();
+        for (NormalizedMemoryEvent event : snapshot.getEvents()) {
+            GSON.toJson(eventToJson(event), json);
+        }
+        json.endArray().name("versions").beginArray();
+        for (Map.Entry<FactKey, List<MemoryFactVersion>> entry
+            : snapshot.getState().getVersionsByFactKey().entrySet()) {
+            for (MemoryFactVersion version : entry.getValue()) {
+                GSON.toJson(versionToJson(entry.getKey(), version,
+                    snapshot.getGeneratingEventIds().get(version.getId())), json);
+            }
+        }
+        json.endArray().name("relations").beginArray();
+        for (VersionRelation relation : snapshot.getState().getRelations()) {
+            GSON.toJson(relationToJson(relation), json);
+        }
+        json.endArray().endObject();
+        json.flush();
     }
 
     public JsonObject versionToJson(FactKey key, MemoryFactVersion version, String eventId) {

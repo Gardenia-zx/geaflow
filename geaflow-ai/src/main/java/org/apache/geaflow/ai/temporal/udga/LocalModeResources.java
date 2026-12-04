@@ -20,7 +20,13 @@
 package org.apache.geaflow.ai.temporal.udga;
 
 import com.baidu.brpc.server.CommunicationServer;
+import io.netty.channel.Channel;
+import io.netty.channel.EventLoopGroup;
+import io.netty.util.concurrent.EventExecutor;
 import java.lang.reflect.Field;
+import java.net.InetSocketAddress;
+import java.nio.channels.SelectionKey;
+import java.nio.channels.Selector;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -36,7 +42,7 @@ import org.apache.hadoop.fs.FileSystem;
 /** Releases resources added by one exclusive, finite TemporalLocalRunner job. */
 final class LocalModeResources implements AutoCloseable {
 
-    // shortcut: pinned Java 8/Hadoop/BRPC internals; replace when Local Mode exposes scoped close.
+    // shortcut: pinned Java 8/Hadoop/BRPC/Netty internals; replace when Local Mode exposes scoped close.
     private final Map<Object, FileSystem> files = uniqueFileSystems();
     private final Map<EndpointRefID, RpcEndpointRef> refs = rpcRefs();
     private final Set<Thread> hooks = shutdownHooks();
@@ -55,6 +61,8 @@ final class LocalModeResources implements AutoCloseable {
             String name = target == null ? "" : target.getClass().getName();
             if ("com.baidu.brpc.server.CommunicationServer$1".equals(name)) {
                 CommunicationServer server = (CommunicationServer) field(target, target.getClass(), "this$0");
+                cleanup.add(() -> closeChannels(server.getBossGroup(), server.getPort()));
+                cleanup.add(() -> closeChannels(server.getWorkerGroup(), server.getPort()));
                 cleanup.add(() -> {
                     try {
                         Set<Object> services = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -109,6 +117,46 @@ final class LocalModeResources implements AutoCloseable {
         Field field = type.getDeclaredField(name);
         field.setAccessible(true);
         return field.get(owner);
+    }
+
+    private static void closeChannels(EventLoopGroup group, int port) throws Exception {
+        if (group == null || port == 0) {
+            return;
+        }
+        for (EventExecutor loop : group) {
+            if (loop.isShuttingDown()) {
+                continue;
+            }
+            List<Channel> channels = loop.inEventLoop() ? registeredChannels(loop)
+                : loop.submit(() -> registeredChannels(loop)).syncUninterruptibly().getNow();
+            for (Channel channel : channels) {
+                if ((channel instanceof io.netty.channel.socket.SocketChannel
+                    || channel instanceof io.netty.channel.socket.ServerSocketChannel)
+                    && channel.localAddress() instanceof InetSocketAddress
+                    && ((InetSocketAddress) channel.localAddress()).getPort() == port) {
+                    channel.close().syncUninterruptibly();
+                }
+            }
+        }
+    }
+
+    private static List<Channel> registeredChannels(EventExecutor loop) throws Exception {
+        List<Channel> result = new ArrayList<>();
+        if (loop.getClass().getName().equals("io.netty.channel.epoll.EpollEventLoop")) {
+            for (Object channel : ((Map<?, ?>) field(loop, loop.getClass(), "channels")).values()) {
+                result.add((Channel) channel);
+            }
+        } else if (loop.getClass().getName().equals("io.netty.channel.nio.NioEventLoop")) {
+            Selector selector = (Selector) field(loop, loop.getClass(), "unwrappedSelector");
+            for (SelectionKey key : selector.keys()) {
+                if (key.attachment() instanceof Channel) {
+                    result.add((Channel) key.attachment());
+                }
+            }
+        } else {
+            throw new IllegalStateException("Unsupported Local Mode event loop: " + loop.getClass().getName());
+        }
+        return result;
     }
 
     @SuppressWarnings("unchecked")

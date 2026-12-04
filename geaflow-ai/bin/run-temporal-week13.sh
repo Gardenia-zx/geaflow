@@ -27,12 +27,15 @@ mkdir -p "$repo/tmp"
 artifacts="$(mktemp -d "$repo/tmp/week13-${mode}-XXXXXXXX")"
 build="$(mktemp -d /var/tmp/geaflow-week13-build-XXXXXXXX)"
 printf '%s\n' "Artifacts: $artifacts" "Native workspace: $build"
-mkdir -p "$build/geaflow-ai" "$build/tools"
+mkdir -p "$build/geaflow-ai" "$build/tools" "$build/geaflow/geaflow-common"
 cp "$source_root/pom.xml" "$build/pom.xml"
 cp "$source_root/geaflow-ai/pom.xml" "$build/geaflow-ai/pom.xml"
 cp -R "$source_root/geaflow-ai/src" "$source_root/geaflow-ai/bin" "$build/geaflow-ai/"
+cp "$source_root/geaflow/pom.xml" "$build/geaflow/pom.xml"
+cp "$source_root/geaflow/geaflow-common/pom.xml" "$build/geaflow/geaflow-common/pom.xml"
+cp -R "$source_root/geaflow/geaflow-common/src" "$build/geaflow/geaflow-common/"
 cp "$source_root/tools/checkstyle.xml" "$source_root/tools/checkstyle-suppressions.xml" "$build/tools/"
-(cd "$build"; find pom.xml tools geaflow-ai/pom.xml geaflow-ai/src geaflow-ai/bin -type f -print0 | sort -z | xargs -0 sha256sum) > "$artifacts/source-sha256.txt"
+(cd "$build"; find pom.xml tools geaflow/pom.xml geaflow/geaflow-common/pom.xml geaflow/geaflow-common/src geaflow-ai/pom.xml geaflow-ai/src geaflow-ai/bin -type f -print0 | sort -z | xargs -0 sha256sum) > "$artifacts/source-sha256.txt"
 if [[ -n "${TEMPORAL_GIT_BASE:-}" ]]; then
   printf '%s\n' "$TEMPORAL_GIT_BASE" > "$artifacts/base-commit.txt"
   printf '%s\n' "${TEMPORAL_GIT_STATUS:-CLEAN}" > "$artifacts/git-status.txt"
@@ -46,6 +49,13 @@ printf '%s\n' "$build" > "$artifacts/native-workspace.txt"
 build_goal=verify
 if [[ -n "${TEMPORAL_PREBUILT_JAR:-}" ]]; then build_goal=test; fi
 printf '%s\n' "source=$source_root" "build_goal=$build_goal" > "$artifacts/build-mode.txt"
+# The common module's legacy date fixtures require Shanghai; benchmark JVMs still use UTC.
+"$maven" -o -f "$build/geaflow/geaflow-common/pom.xml" -Duser.timezone=Asia/Shanghai -Dmaven.javadoc.skip=true install > "$artifacts/common-build.log" 2>&1 || {
+  tail -60 "$artifacts/common-build.log"
+  exit 1
+}
+cp -R "$build/geaflow/geaflow-common/target/surefire-reports" "$artifacts/common-reports"
+sha256sum "$build/geaflow/geaflow-common/target/geaflow-common-0.8.0-SNAPSHOT.jar" > "$artifacts/common-artifact-sha256.txt"
 "$maven" -o -f "$build/geaflow-ai/pom.xml" -Duser.timezone=UTC -Dmaven.javadoc.skip=true "$build_goal" > "$artifacts/build.log" 2>&1 || {
   for reports in surefire-reports packaged-reports; do
     if [[ -d "$build/geaflow-ai/target/$reports" ]]; then cp -R "$build/geaflow-ai/target/$reports" "$artifacts/"; fi

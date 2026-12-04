@@ -32,6 +32,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -53,6 +54,7 @@ import org.apache.geaflow.ai.temporal.model.MemoryFactVersion;
 import org.apache.geaflow.ai.temporal.model.MemoryFactVersionStatus;
 import org.apache.geaflow.ai.temporal.model.TimeInterval;
 import org.apache.geaflow.ai.temporal.model.VersionRelation;
+import org.apache.geaflow.ai.temporal.semantics.EventLedger;
 import org.apache.geaflow.ai.temporal.semantics.NormalizedMemoryEvent;
 import org.apache.geaflow.ai.temporal.semantics.TemporalState;
 
@@ -65,7 +67,18 @@ public final class TraceBuilder {
     }
 
     public static Map<String, JsonObject> replay(List<NormalizedMemoryEvent> events) {
-        return replayInternal(events, null, 0);
+        // Legacy rules only read the event's key; retain global ID validation before partitioning.
+        EventLedger ledger = new EventLedger();
+        Map<FactKey, List<NormalizedMemoryEvent>> byKey = new LinkedHashMap<>();
+        for (NormalizedMemoryEvent event : events) {
+            ledger.commit(event);
+            byKey.computeIfAbsent(event.getFactKey(), key -> new ArrayList<>()).add(event);
+        }
+        Map<String, JsonObject> result = new HashMap<>();
+        for (List<NormalizedMemoryEvent> history : byKey.values()) {
+            result.putAll(replayInternal(history, null, 0));
+        }
+        return result;
     }
 
     public static Map<String, JsonObject> replay(List<NormalizedMemoryEvent> events,
@@ -143,7 +156,7 @@ public final class TraceBuilder {
             if (profile != null) {
                 Set<String> relationInputs = new TreeSet<>();
                 for (VersionRelation relation : after.getRelations()) {
-                    if (!before.getRelations().contains(relation)) {
+                    if (Collections.binarySearch(before.getRelations(), relation) < 0) {
                         if (previous.containsKey(relation.getFromVersionId())) {
                             relationInputs.add(relation.getFromVersionId());
                         }
@@ -412,7 +425,7 @@ public final class TraceBuilder {
     private static JsonArray relationDifference(TemporalState left, TemporalState right) {
         JsonArray result = new JsonArray();
         for (VersionRelation relation : left.getRelations()) {
-            if (!right.getRelations().contains(relation)) {
+            if (Collections.binarySearch(right.getRelations(), relation) < 0) {
                 result.add(CODEC.relationToJson(relation));
             }
         }
