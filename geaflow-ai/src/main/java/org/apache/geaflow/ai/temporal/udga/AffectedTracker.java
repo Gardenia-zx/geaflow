@@ -160,7 +160,7 @@ public final class AffectedTracker {
             }
             for (Map.Entry<String, JsonElement> view : expected.entrySet()) {
                 JsonObject step = initial.get(view.getKey());
-                if (step == null || !FactKeyState.digest(view.getValue().toString())
+                if (step == null || !new TemporalJsonCodec().digestJson(view.getValue())
                     .equals(step.get("viewDigest").getAsString())) {
                     throw new IllegalArgumentException("Candidate view acknowledgement mismatch");
                 }
@@ -182,6 +182,6 @@ public final class AffectedTracker {
     }
 
     public JsonObject toJson() {
-        return new TemporalJsonCodec().parseObject(statistics.toString());
+        return new TemporalJsonCodec().copyObject(statistics);
     }
 }

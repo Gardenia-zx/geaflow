@@ -20,6 +20,8 @@
 package org.apache.geaflow.ai.temporal.udga;
 
 import com.google.gson.JsonObject;
+import java.io.IOException;
+import java.io.ObjectOutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -31,23 +33,26 @@ public final class FallbackRequired extends Exception {
 
     private static final long serialVersionUID = 1L;
     private final String report;
+    private final transient JsonObject reportValue;
     private final transient List<NormalizedMemoryEvent> timeline;
     private final transient TemporalPropagation propagation;
 
     FallbackRequired(JsonObject report) {
-        this(report.toString(), Collections.emptyList(), null);
+        this(new TemporalJsonCodec().copyObject(report), Collections.emptyList(), null);
     }
 
-    private FallbackRequired(String report, List<NormalizedMemoryEvent> timeline,
+    private FallbackRequired(JsonObject report, List<NormalizedMemoryEvent> timeline,
                              TemporalPropagation propagation) {
         super("Local execution requires external full replay");
-        this.report = report;
+        this.report = null;
+        this.reportValue = report;
         this.timeline = Collections.unmodifiableList(new ArrayList<>(timeline));
         this.propagation = propagation;
     }
 
     FallbackRequired withContext(List<NormalizedMemoryEvent> events, TemporalPropagation options) {
-        return new FallbackRequired(report, events, options);
+        return new FallbackRequired(reportValue == null ? new TemporalJsonCodec().parseObject(report)
+            : reportValue, events, options);
     }
 
     List<NormalizedMemoryEvent> getTimeline() {
@@ -59,6 +64,14 @@ public final class FallbackRequired extends Exception {
     }
 
     public JsonObject toJson() {
-        return new TemporalJsonCodec().parseObject(report);
+        return reportValue == null ? new TemporalJsonCodec().parseObject(report)
+            : new TemporalJsonCodec().copyObject(reportValue);
+    }
+
+    private void writeObject(ObjectOutputStream output) throws IOException {
+        // Preserve the legacy serialized String field without allocating it during local fallback.
+        ObjectOutputStream.PutField fields = output.putFields();
+        fields.put("report", reportValue == null ? report : reportValue.toString());
+        output.writeFields();
     }
 }

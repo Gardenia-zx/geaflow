@@ -32,17 +32,17 @@ import org.apache.geaflow.ai.temporal.trace.DecisionTrace;
 public final class TemporalBatchResult {
 
     private final CanonicalSnapshot snapshot;
-    private final String report;
+    private final JsonObject report;
     private final List<DecisionTrace> decisions;
 
     TemporalBatchResult(CanonicalSnapshot snapshot, JsonObject report, List<DecisionTrace> decisions) {
         this.snapshot = snapshot;
         this.decisions = Collections.unmodifiableList(new ArrayList<>(decisions));
-        JsonObject copy = new TemporalJsonCodec().parseObject(report.toString());
+        JsonObject copy = new TemporalJsonCodec().copyObject(report);
         JsonArray traces = new JsonArray();
         decisions.forEach(trace -> traces.add(trace.toJson()));
         copy.add("decisionTraces", traces);
-        this.report = copy.toString();
+        this.report = copy;
     }
 
     public CanonicalSnapshot getSnapshot() {
@@ -50,15 +50,15 @@ public final class TemporalBatchResult {
     }
 
     public String getMethod() {
-        return toJson().get("method").getAsString();
+        return report.get("method").getAsString();
     }
 
     public String getFallbackStatus() {
-        return toJson().get("fallbackStatus").getAsString();
+        return report.get("fallbackStatus").getAsString();
     }
 
     public int getRevision() {
-        return toJson().get("revision").getAsInt();
+        return report.get("revision").getAsInt();
     }
 
     public List<DecisionTrace> getDecisionTraces() {
@@ -66,6 +66,6 @@ public final class TemporalBatchResult {
     }
 
     public JsonObject toJson() {
-        return new TemporalJsonCodec().parseObject(report);
+        return new TemporalJsonCodec().copyObject(report);
     }
 }

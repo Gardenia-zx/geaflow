@@ -22,13 +22,21 @@ package org.apache.geaflow.ai.temporal.benchmark;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
+import com.google.gson.stream.JsonReader;
+import com.google.gson.stream.JsonToken;
+import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.Reader;
 import java.lang.management.ManagementFactory;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -68,9 +76,7 @@ public final class TemporalBenchmarkRunner {
         List<NormalizedMemoryEvent> events = events(config, scale);
         List<Query> queries = TemporalBenchmarkQueries.generate(events, config.queryCount, SyntheticEventGenerator.MASTER_SEED);
         JsonObject reference = new JsonObject();
-        JsonArray answers = new JsonArray();
         JsonArray batches = new JsonArray();
-        reference.add("queries", answers);
         reference.add("batches", batches);
         reference.addProperty("configSha256", config.sha256());
         reference.addProperty("coverage", "FULL_PREFIX");
@@ -83,25 +89,39 @@ public final class TemporalBenchmarkRunner {
         long started = System.nanoTime();
         heartbeat(output, "VERIFY", 0);
         int queryIndex = 0;
-        try (Session actual = TemporalBenchmarkMethods.open(method, output.resolve("local"))) {
+        Path partial = output.resolve("reference.partial.json");
+        try (ReferenceWriter answers = new ReferenceWriter(partial);
+             BufferedWriter timings = csv(output.resolve("verify-timings.csv"), "end,stage,wall_ns");
+             BufferedWriter profiles = Files.newBufferedWriter(output.resolve("verify-profiles.jsonl"), StandardCharsets.UTF_8);
+             Session actual = TemporalBenchmarkMethods.open(method, output.resolve("local"), config)) {
             for (int start = 0; start < events.size(); start += batchSize) {
                 deadline(started, config);
                 int end = Math.min(start + batchSize, events.size());
                 markBatch(output, start, end);
-                Update update = actual.apply(events.subList(start, end));
+                long phaseStarted = System.nanoTime();
+                final Update update = actual.apply(events.subList(start, end));
+                verifyTiming(timings, end, "METHOD_UPDATE", phaseStarted);
+                phaseStarted = System.nanoTime();
                 CanonicalSnapshot expected = new org.apache.geaflow.ai.temporal.oracle.FullReplayOracle()
                     .replayToSnapshot(events.subList(0, end));
+                verifyTiming(timings, end, "ORACLE_REFERENCE", phaseStarted);
+                phaseStarted = System.nanoTime();
                 if (exact(method) && !expected.equals(update.snapshot)) {
                     write(output.resolve("expected.json"), CODEC.snapshotToJson(expected));
                     write(output.resolve("actual.json"), CODEC.snapshotToJson(update.snapshot));
                     writePrefix(output, events, end);
                     throw new IllegalStateException("Snapshot mismatch at prefix " + end);
                 }
+                verifyTiming(timings, end, "SNAPSHOT_COMPARE", phaseStarted);
+                phaseStarted = System.nanoTime();
                 JsonObject batch = new JsonObject();
                 batch.addProperty("end", end);
                 batch.addProperty("accepted", update.accepted);
                 batch.addProperty("oracleDigest", TemporalBenchmarkMetrics.digest(expected));
                 batches.add(batch);
+                verifyTiming(timings, end, "REFERENCE_DIGEST", phaseStarted);
+                phaseStarted = System.nanoTime();
+                long exportNanos = 0;
                 while (queryIndex < queries.size() && queries.get(queryIndex).afterAttempt <= end) {
                     Query query = queries.get(queryIndex++);
                     JsonObject answer = query.toJson();
@@ -112,14 +132,29 @@ public final class TemporalBenchmarkRunner {
                     TemporalBenchmarkMetrics.conflicts(expected, query)
                         .forEach(pair -> conflicts.add(new com.google.gson.JsonPrimitive(pair)));
                     answer.add("conflicts", conflicts);
-                    answers.add(answer);
                     String observed = TemporalBenchmarkMetrics.answer(actual.snapshot(), query, actual.query(query));
                     if (exact(method) && !answer.get("answer").getAsString().equals(observed)) {
                         write(output.resolve("query-diff.json"), answer);
                         writePrefix(output, events, end);
                         throw new IllegalStateException("Query mismatch: " + query.id);
                     }
+                    long exportStarted = System.nanoTime();
+                    answers.add(answer);
+                    exportNanos += System.nanoTime() - exportStarted;
                 }
+                long flushStarted = System.nanoTime();
+                answers.flush();
+                exportNanos += System.nanoTime() - flushStarted;
+                phaseStarted += exportNanos;
+                verifyTiming(timings, end, "QUERY_COMPARE", phaseStarted);
+                row(timings, end, "REFERENCE_EXPORT", exportNanos);
+                timings.flush();
+                JsonObject observation = new JsonObject();
+                observation.addProperty("end", end);
+                observation.add("details", update.details());
+                CODEC.writeJson(observation, profiles);
+                profiles.write("\n");
+                profiles.flush();
             }
             reference.addProperty("verifiedBatches", batches.size());
             reference.addProperty("verifiedQueries", queryIndex);
@@ -127,8 +162,9 @@ public final class TemporalBenchmarkRunner {
                 .getAsJsonObject().get("oracleDigest").getAsString());
             reference.addProperty("status", "PASSED");
             deadline(started, config);
-            write(output.resolve("reference.json"), reference);
+            answers.finish(reference);
         }
+        Files.move(partial, output.resolve("reference.json"));
     }
 
     public static void measure(TemporalBenchmarkConfig config, Method method, int scale, int batchSize,
@@ -139,7 +175,9 @@ public final class TemporalBenchmarkRunner {
         write(output.resolve("config.json"), config.toJson());
         List<NormalizedMemoryEvent> events = events(config, scale);
         List<Query> queries = TemporalBenchmarkQueries.generate(events, config.queryCount, SyntheticEventGenerator.MASTER_SEED);
-        JsonObject reference = read(referencePath);
+        Path copiedReference = output.resolve("reference.json");
+        Files.copy(referencePath, copiedReference);
+        JsonObject reference = readReferenceMetadata(copiedReference);
         if (!"PASSED".equals(reference.get("status").getAsString())
             || !config.sha256().equals(reference.get("configSha256").getAsString())
             || !method.name().equals(reference.get("method").getAsString())
@@ -148,9 +186,6 @@ public final class TemporalBenchmarkRunner {
             || !querySha(queries).equals(reference.get("queryPlanSha256").getAsString())) {
             throw new IllegalArgumentException("Reference does not match frozen cell");
         }
-        write(output.resolve("reference.json"), reference);
-        List<JsonObject> expected = new ArrayList<>();
-        reference.getAsJsonArray("queries").forEach(item -> expected.add(item.getAsJsonObject()));
         JsonObject preparation = new JsonObject();
         preparation.addProperty("inputAndReferencePreparationWallNanos", System.nanoTime() - preparationStarted);
         preparation.addProperty("jvmUptimeMillisAtEndOfPreparation", ManagementFactory.getRuntimeMXBean().getUptime());
@@ -159,16 +194,18 @@ public final class TemporalBenchmarkRunner {
         try (BufferedWriter trials = csv(output.resolve("trials.csv"), TRIAL_HEADER);
              BufferedWriter batches = csv(output.resolve("batches.csv"), BATCH_HEADER);
              BufferedWriter queryRows = csv(output.resolve("queries.csv"), QUERY_HEADER);
-             BufferedWriter profiles = Files.newBufferedWriter(output.resolve("profiles.jsonl"), StandardCharsets.UTF_8)) {
+             BufferedWriter profiles = Files.newBufferedWriter(output.resolve("profiles.jsonl"), StandardCharsets.UTF_8);
+             ReferenceQueries expected = new ReferenceQueries(copiedReference)) {
             for (int trial = 0; trial < config.warmups + config.measurements; trial++) {
                 String phase = trial < config.warmups ? "WARMUP" : "MEASURE";
                 int index = trial < config.warmups ? trial : trial - config.warmups;
                 heartbeat(output, phase, index);
+                expected.reset();
                 final long scenario = System.nanoTime();
                 long gcCount = gc(false);
                 long gcMillis = gc(true);
                 long initStart = System.nanoTime();
-                try (Session session = TemporalBenchmarkMethods.open(method, output.resolve("local/" + trial));
+                try (Session session = TemporalBenchmarkMethods.open(method, output.resolve("local/" + trial), config);
                      HeapSampler heap = new HeapSampler()) {
                     final long init = System.nanoTime() - initStart;
                     long updateTime = 0;
@@ -213,21 +250,28 @@ public final class TemporalBenchmarkRunner {
                         observation.addProperty("trial", index);
                         observation.addProperty("batch", batchIndex);
                         observation.add("coordinatorPhases", profile);
+                        JsonObject candidateWork = new JsonObject();
+                        for (String field : new String[] {"activeEdges", "candidatePairs", "candidateEdges", "candidateQueryEvaluations"}) {
+                            candidateWork.add(field, stats.get(field));
+                        }
+                        observation.add("candidateWork", candidateWork);
                         if (update.details().has("fallback")) {
                             observation.add("fallback", update.details().get("fallback"));
                         }
                         if (update.details().has("timingsNanos")) {
                             observation.add("nestedCoordinatorTimings", update.details().get("timingsNanos"));
                         }
-                        profiles.write(observation + "\n");
+                        CODEC.writeJson(observation, profiles);
+                        profiles.write("\n");
                         if (update.accepted != reference.getAsJsonArray("batches").get(batchIndex)
                             .getAsJsonObject().get("accepted").getAsInt()) {
                             throw new IllegalStateException("Accepted-event count changed between trials");
                         }
                         batchIndex++;
                         while (queryIndex < queries.size() && queries.get(queryIndex).afterAttempt <= end) {
-                            Query query = queries.get(queryIndex);
-                            final JsonObject gold = expected.get(queryIndex++);
+                            final Query query = queries.get(queryIndex);
+                            final JsonObject gold = expected.next();
+                            queryIndex++;
                             beforeCpu = cpu();
                             wallStart = System.nanoTime();
                             List<org.apache.geaflow.ai.temporal.model.MemoryFactVersion> versions = session.query(query);
@@ -264,6 +308,7 @@ public final class TemporalBenchmarkRunner {
                         queryRows.flush();
                         profiles.flush();
                     }
+                    expected.requireEnd();
                     if (exact(method) && !TemporalBenchmarkMetrics.digest(session.snapshot())
                         .equals(reference.get("finalOracleDigest").getAsString())) {
                         throw new IllegalStateException("Measured final snapshot differs");
@@ -288,6 +333,7 @@ public final class TemporalBenchmarkRunner {
             }
             throw error;
         }
+        reference = null;
         write(output.resolve("result.json"), result);
         write(output.resolve("summary.json"), summarize(output));
     }
@@ -296,7 +342,7 @@ public final class TemporalBenchmarkRunner {
     public static JsonObject summarize(Path output) throws IOException {
         TemporalBenchmarkConfig config = TemporalBenchmarkConfig.fromJson(read(output.resolve("config.json")));
         final List<Map<String, String>> trials = records(output.resolve("trials.csv"), TRIAL_HEADER);
-        final JsonObject reference = read(output.resolve("reference.json"));
+        final JsonObject reference = readReferenceMetadata(output.resolve("reference.json"));
         if (!"PASSED".equals(reference.get("status").getAsString())
             || !config.sha256().equals(reference.get("configSha256").getAsString())
             || !"FULL_PREFIX".equals(reference.get("coverage").getAsString())
@@ -498,8 +544,13 @@ public final class TemporalBenchmarkRunner {
     }
 
     static List<NormalizedMemoryEvent> events(TemporalBenchmarkConfig config, int scale) {
-        List<NormalizedMemoryEvent> events = SyntheticEventGenerator.generate(SyntheticEventGenerator.MASTER_SEED, scale).getEvents();
+        List<NormalizedMemoryEvent> events = TemporalStressWorkload.generate(SyntheticEventGenerator.MASTER_SEED, scale, config.scenario).getEvents();
         return config.attemptLimit == 0 ? events : events.subList(0, Math.min(config.attemptLimit, events.size()));
+    }
+
+    private static void verifyTiming(BufferedWriter writer, int end, String stage, long started) throws IOException {
+        row(writer, end, stage, System.nanoTime() - started);
+        writer.flush();
     }
 
     private static boolean exact(Method method) {
@@ -544,11 +595,116 @@ public final class TemporalBenchmarkRunner {
     }
 
     static void write(Path path, JsonElement value) throws IOException {
-        Files.write(path, (value + "\n").getBytes(StandardCharsets.UTF_8));
+        try (BufferedWriter writer = Files.newBufferedWriter(path, StandardCharsets.UTF_8)) {
+            CODEC.writeJson(value, writer);
+            writer.write("\n");
+        }
     }
 
     static JsonObject read(Path path) throws IOException {
-        return CODEC.parseObject(new String(Files.readAllBytes(path), StandardCharsets.UTF_8));
+        // Match the legacy UTF-8 replacement behavior without retaining whole-file byte/char buffers.
+        try (Reader input = new BufferedReader(new InputStreamReader(Files.newInputStream(path), StandardCharsets.UTF_8))) {
+            return CODEC.readObject(input);
+        }
+    }
+
+    static JsonObject readReferenceMetadata(Path path) throws IOException {
+        try (Reader input = new BufferedReader(new InputStreamReader(Files.newInputStream(path), StandardCharsets.UTF_8))) {
+            return CODEC.readObject(input, Collections.singleton("answer"));
+        }
+    }
+
+    private static final class ReferenceWriter implements AutoCloseable {
+        private final BufferedWriter writer;
+        private boolean first = true;
+
+        private ReferenceWriter(Path partial) throws IOException {
+            writer = Files.newBufferedWriter(partial, StandardCharsets.UTF_8);
+            writer.write("{\"queries\":[");
+        }
+
+        private void add(JsonObject answer) throws IOException {
+            if (!first) {
+                writer.write(',');
+            }
+            CODEC.writeJson(answer, writer);
+            first = false;
+        }
+
+        private void flush() throws IOException {
+            writer.flush();
+        }
+
+        private void finish(JsonObject metadata) throws IOException {
+            writer.write(']');
+            for (Map.Entry<String, JsonElement> field : metadata.entrySet()) {
+                writer.write(',');
+                CODEC.writeJson(new JsonPrimitive(field.getKey()), writer);
+                writer.write(':');
+                CODEC.writeJson(field.getValue(), writer);
+            }
+            writer.write("}\n");
+        }
+
+        @Override
+        public void close() throws IOException {
+            writer.close();
+        }
+    }
+
+    private static final class ReferenceQueries implements AutoCloseable {
+        private final Path path;
+        private JsonReader reader;
+
+        private ReferenceQueries(Path path) {
+            this.path = path;
+        }
+
+        private void reset() throws IOException {
+            close();
+            reader = new JsonReader(new BufferedReader(new InputStreamReader(Files.newInputStream(path), StandardCharsets.UTF_8)));
+            reader.setLenient(false);
+            reader.beginObject();
+            while (reader.hasNext()) {
+                if ("queries".equals(reader.nextName())) {
+                    reader.beginArray();
+                    return;
+                }
+                reader.skipValue();
+            }
+            throw new IOException("Missing reference queries");
+        }
+
+        private JsonObject next() throws IOException {
+            if (!reader.hasNext()) {
+                throw new IOException("Missing reference query");
+            }
+            // The owned reference copy was strictly validated before this sequential pass.
+            return new JsonParser().parse(reader).getAsJsonObject();
+        }
+
+        private void requireEnd() throws IOException {
+            if (reader.hasNext()) {
+                throw new IOException("Extra reference queries");
+            }
+            reader.endArray();
+            while (reader.hasNext()) {
+                reader.nextName();
+                reader.skipValue();
+            }
+            reader.endObject();
+            if (reader.peek() != JsonToken.END_DOCUMENT) {
+                throw new IOException("Trailing reference content");
+            }
+        }
+
+        @Override
+        public void close() throws IOException {
+            if (reader != null) {
+                reader.close();
+                reader = null;
+            }
+        }
     }
 
     static void emptyDirectory(Path directory) throws IOException {

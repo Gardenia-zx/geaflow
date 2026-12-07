@@ -19,16 +19,23 @@
 
 package org.apache.geaflow.ai.temporal.udga;
 
+import com.google.common.io.BaseEncoding;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import java.io.BufferedWriter;
+import java.io.IOException;
+import java.io.OutputStreamWriter;
+import java.io.Writer;
 import java.nio.charset.StandardCharsets;
+import java.security.DigestOutputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
+import org.apache.commons.io.output.NullOutputStream;
 import org.apache.geaflow.ai.temporal.codec.TemporalJsonCodec;
 import org.apache.geaflow.ai.temporal.integration.IncrementalTemporalIntegrator;
 import org.apache.geaflow.ai.temporal.model.FactKey;
@@ -44,6 +51,8 @@ import org.apache.geaflow.dsl.common.data.impl.ObjectRow;
 
 /** Immutable, independently recoverable timeline for one FactKey. */
 public final class FactKeyState {
+
+    private static final TemporalJsonCodec CODEC = new TemporalJsonCodec();
 
     private final FactKey key;
     private final CanonicalSnapshot snapshot;
@@ -117,8 +126,25 @@ public final class FactKeyState {
     }
 
     public String getDigest() {
-        return digest(new TemporalJsonCodec().factKeyToJson(key).toString()
-            + new TemporalJsonCodec().snapshotToJson(snapshot).toString());
+        return digestSnapshot(CODEC.factKeyToJson(key).toString(), snapshot, null, "");
+    }
+
+    static String digestSnapshot(String prefix, CanonicalSnapshot snapshot, JsonElement input, String suffix) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            try (Writer output = new BufferedWriter(new OutputStreamWriter(
+                new DigestOutputStream(NullOutputStream.NULL_OUTPUT_STREAM, digest), StandardCharsets.UTF_8))) {
+                output.write(prefix);
+                CODEC.writeSnapshot(snapshot, output);
+                if (input != null) {
+                    CODEC.writeJson(input, output);
+                }
+                output.write(suffix);
+            }
+            return BaseEncoding.base16().lowerCase().encode(digest.digest());
+        } catch (IOException | NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("Cannot digest canonical snapshot", exception);
+        }
     }
 
     static String digest(String content) {

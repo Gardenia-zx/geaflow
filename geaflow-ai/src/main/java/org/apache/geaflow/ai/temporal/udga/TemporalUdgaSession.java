@@ -218,6 +218,10 @@ public final class TemporalUdgaSession {
     }
 
     public synchronized String checkpoint() {
+        return checkpointValue().toString();
+    }
+
+    private JsonObject checkpointValue() {
         JsonObject value = new JsonObject();
         value.addProperty("schemaVersion", 1);
         JsonArray rows = new JsonArray();
@@ -225,8 +229,8 @@ public final class TemporalUdgaSession {
             rows.add(new com.google.gson.JsonPrimitive(state.encode()));
         }
         value.add("rows", rows);
-        value.addProperty("digest", FactKeyState.digest(rows.toString()));
-        return value.toString();
+        value.addProperty("digest", new TemporalJsonCodec().digestJson(rows));
+        return value;
     }
 
     public synchronized void save(Path path) throws IOException {
@@ -261,7 +265,7 @@ public final class TemporalUdgaSession {
         JsonObject value = new TemporalJsonCodec().parseObject(checkpoint);
         if (!value.has("schemaVersion") || !value.has("rows") || !value.has("digest")
             || value.get("schemaVersion").getAsBigDecimal().intValueExact() != 1
-            || !FactKeyState.digest(value.get("rows").toString())
+            || !new TemporalJsonCodec().digestJson(value.get("rows"))
                 .equals(value.get("digest").getAsString())) {
             throw new IllegalArgumentException("Unsupported session schema");
         }
@@ -277,7 +281,7 @@ public final class TemporalUdgaSession {
         validation.applyBatch(combined.getEvents());
         MemoryGraphAdapter adapter = new MemoryGraphAdapter();
         result.snapshot = adapter.fromGraph(adapter.toGraph(combined));
-        if (!new TemporalJsonCodec().parseObject(result.checkpoint()).equals(value)) {
+        if (!result.checkpointValue().equals(value)) {
             throw new IllegalArgumentException("Noncanonical session checkpoint");
         }
         return result;

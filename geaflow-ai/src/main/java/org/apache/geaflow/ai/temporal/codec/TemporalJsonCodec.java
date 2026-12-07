@@ -19,6 +19,7 @@
 
 package org.apache.geaflow.ai.temporal.codec;
 
+import com.google.common.io.BaseEncoding;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
@@ -29,20 +30,30 @@ import com.google.gson.JsonPrimitive;
 import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonToken;
 import com.google.gson.stream.JsonWriter;
+import java.io.BufferedWriter;
+import java.io.FilterReader;
 import java.io.IOException;
+import java.io.OutputStreamWriter;
+import java.io.Reader;
 import java.io.StringReader;
 import java.io.Writer;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.security.DigestOutputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import org.apache.commons.io.output.NullOutputStream;
 import org.apache.geaflow.ai.temporal.model.Evidence;
 import org.apache.geaflow.ai.temporal.model.FactKey;
 import org.apache.geaflow.ai.temporal.model.MemoryEntity;
@@ -253,15 +264,77 @@ public final class TemporalJsonCodec {
         return GSON.toJson(Objects.requireNonNull(json, "json"));
     }
 
+    /** Copies mutable containers without materializing a complete JSON string. */
+    public JsonObject copyObject(JsonObject value) {
+        if (value == null) {
+            throw invalid("JSON must not be null");
+        }
+        return copyJson(value, 0).getAsJsonObject();
+    }
+
+    private static JsonElement copyJson(JsonElement value, int depth) {
+        if (depth > 64) {
+            throw invalid("JSON nesting exceeds 64 levels");
+        }
+        if (value.isJsonObject()) {
+            JsonObject copy = new JsonObject();
+            value.getAsJsonObject().entrySet().forEach(entry -> copy.add(entry.getKey(), copyJson(entry.getValue(), depth + 1)));
+            return copy;
+        }
+        if (value.isJsonArray()) {
+            JsonArray copy = new JsonArray();
+            value.getAsJsonArray().forEach(item -> copy.add(copyJson(item, depth + 1)));
+            return copy;
+        }
+        if (value.isJsonPrimitive() && value.getAsJsonPrimitive().isNumber()) {
+            try {
+                return new JsonPrimitive(new BigDecimal(value.getAsString()));
+            } catch (NumberFormatException failure) {
+                throw invalid("Invalid JSON number");
+            }
+        }
+        // String/boolean primitives and JsonNull are immutable; numeric values above are frozen.
+        return value;
+    }
+
+    public void writeJson(JsonElement value, Writer writer) throws IOException {
+        GSON.toJson(Objects.requireNonNull(value, "json"), Objects.requireNonNull(writer, "writer"));
+    }
+
+    /** Hashes canonical JSON without retaining an encoded string or byte array. */
+    public String digestJson(JsonElement value) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            try (Writer output = new BufferedWriter(new OutputStreamWriter(
+                new DigestOutputStream(NullOutputStream.NULL_OUTPUT_STREAM, digest), StandardCharsets.UTF_8))) {
+                writeJson(value, output);
+            }
+            return BaseEncoding.base16().lowerCase().encode(digest.digest());
+        } catch (IOException | NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("Cannot digest canonical JSON", exception);
+        }
+    }
+
     /** Rejects duplicate keys, trailing content, and Gson's optional lenient syntax. */
     public JsonObject parseObject(String json) {
         if (json == null) {
             throw invalid("JSON must not be null");
         }
-        validateLexicalJson(json);
-        try (JsonReader reader = new JsonReader(new StringReader(json))) {
-            reader.setLenient(false);
-            JsonObject object = object(readJson(reader, 0), "JSON");
+        return readObject(new StringReader(json));
+    }
+
+    /** Reads one strict object without buffering the complete text; the caller owns the reader. */
+    public JsonObject readObject(Reader source) {
+        return readObject(source, Collections.emptySet());
+    }
+
+    /** Validates all input, replacing selected string fields with null instead of retaining their text. */
+    public JsonObject readObject(Reader source, Set<String> omittedStringFields) {
+        Objects.requireNonNull(omittedStringFields, "omittedStringFields");
+        JsonReader reader = new JsonReader(new LexicalReader(Objects.requireNonNull(source, "source")));
+        reader.setLenient(false);
+        try {
+            JsonObject object = object(readJson(reader, 0, omittedStringFields), "JSON");
             if (reader.peek() != JsonToken.END_DOCUMENT) {
                 throw invalid("Unexpected trailing JSON content");
             }
@@ -273,20 +346,73 @@ public final class TemporalJsonCodec {
         }
     }
 
-    // Gson 2.2.4 accepts invalid escapes, raw controls, and mixed-case literals even in strict mode.
-    private static void validateLexicalJson(String json) {
-        boolean quoted = false;
-        for (int index = 0; index < json.length(); index++) {
-            char value = json.charAt(index);
-            if (!quoted) {
+    // Gson 2.2.4 needs lexical checks even in strict mode; state survives input chunk boundaries.
+    private static final class LexicalReader extends FilterReader {
+        private final LexicalState state = new LexicalState();
+
+        private LexicalReader(Reader source) {
+            super(source);
+        }
+
+        @Override
+        public int read() throws IOException {
+            int value = super.read();
+            if (value < 0) {
+                state.finish();
+            } else {
+                state.accept((char) value);
+            }
+            return value;
+        }
+
+        @Override
+        public int read(char[] buffer, int offset, int length) throws IOException {
+            int count = super.read(buffer, offset, length);
+            if (count < 0) {
+                state.finish();
+            } else {
+                for (int index = offset; index < offset + count; index++) {
+                    state.accept(buffer[index]);
+                }
+            }
+            return count;
+        }
+    }
+
+    private static final class LexicalState {
+        private boolean quoted;
+        private boolean escaped;
+        private int unicodeDigits;
+        private String literal;
+        private int literalIndex;
+
+        private void accept(char value) {
+            if (unicodeDigits > 0) {
+                if (!((value >= '0' && value <= '9') || (value >= 'a' && value <= 'f')
+                    || (value >= 'A' && value <= 'F'))) {
+                    throw invalid("Unicode escapes require four hexadecimal digits");
+                }
+                unicodeDigits--;
+            } else if (escaped) {
+                escaped = false;
+                if (value == 'u') {
+                    unicodeDigits = 4;
+                } else if ("\"\\/bfnrt".indexOf(value) < 0) {
+                    throw invalid("Invalid JSON escape");
+                }
+            } else if (literal != null) {
+                if (value != literal.charAt(literalIndex++)) {
+                    throw invalid("JSON literals must be lowercase true, false, or null");
+                }
+                if (literalIndex == literal.length()) {
+                    literal = null;
+                }
+            } else if (!quoted) {
                 if (value == '"') {
                     quoted = true;
                 } else if (value == 't' || value == 'f' || value == 'n') {
-                    String literal = value == 't' ? "true" : value == 'f' ? "false" : "null";
-                    if (!json.startsWith(literal, index)) {
-                        throw invalid("JSON literals must be lowercase true, false, or null");
-                    }
-                    index += literal.length() - 1;
+                    literal = value == 't' ? "true" : value == 'f' ? "false" : "null";
+                    literalIndex = 1;
                 } else if ((value >= 'A' && value <= 'Z' && value != 'E')
                     || (value >= 'a' && value <= 'z' && value != 'e')
                     || (value < 0x20 && value != '\t' && value != '\n' && value != '\r')) {
@@ -297,32 +423,27 @@ public final class TemporalJsonCodec {
             } else if (value == '"') {
                 quoted = false;
             } else if (value == '\\') {
-                if (++index >= json.length()) {
-                    throw invalid("Unterminated JSON escape");
-                }
-                char escape = json.charAt(index);
-                if (escape == 'u') {
-                    if (index + 4 >= json.length()) {
-                        throw invalid("Unicode escapes require four hexadecimal digits");
-                    }
-                    for (int digit = 0; digit < 4; digit++) {
-                        char hex = json.charAt(++index);
-                        if (!((hex >= '0' && hex <= '9') || (hex >= 'a' && hex <= 'f')
-                            || (hex >= 'A' && hex <= 'F'))) {
-                            throw invalid("Unicode escapes require four hexadecimal digits");
-                        }
-                    }
-                } else if ("\"\\/bfnrt".indexOf(escape) < 0) {
-                    throw invalid("Invalid JSON escape");
-                }
+                escaped = true;
             }
         }
-        if (quoted) {
-            throw invalid("Unterminated JSON string");
+
+        private void finish() {
+            if (unicodeDigits > 0) {
+                throw invalid("Unicode escapes require four hexadecimal digits");
+            }
+            if (escaped) {
+                throw invalid("Unterminated JSON escape");
+            }
+            if (literal != null) {
+                throw invalid("JSON literals must be lowercase true, false, or null");
+            }
+            if (quoted) {
+                throw invalid("Unterminated JSON string");
+            }
         }
     }
 
-    private static JsonElement readJson(JsonReader reader, int depth) throws IOException {
+    private static JsonElement readJson(JsonReader reader, int depth, Set<String> omittedStringFields) throws IOException {
         if (depth > 64) {
             throw invalid("JSON nesting exceeds 64 levels");
         }
@@ -335,7 +456,12 @@ public final class TemporalJsonCodec {
                     if (object.has(name)) {
                         throw invalid("Duplicate JSON field: " + name);
                     }
-                    object.add(name, readJson(reader, depth + 1));
+                    if (depth < 64 && omittedStringFields.contains(name) && reader.peek() == JsonToken.STRING) {
+                        reader.skipValue();
+                        object.add(name, JsonNull.INSTANCE);
+                    } else {
+                        object.add(name, readJson(reader, depth + 1, omittedStringFields));
+                    }
                 }
                 reader.endObject();
                 return object;
@@ -343,7 +469,7 @@ public final class TemporalJsonCodec {
                 JsonArray array = new JsonArray();
                 reader.beginArray();
                 while (reader.hasNext()) {
-                    array.add(readJson(reader, depth + 1));
+                    array.add(readJson(reader, depth + 1, omittedStringFields));
                 }
                 reader.endArray();
                 return array;

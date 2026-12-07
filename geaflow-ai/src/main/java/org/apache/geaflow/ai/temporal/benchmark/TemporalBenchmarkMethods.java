@@ -29,7 +29,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import org.apache.geaflow.ai.temporal.api.QueryMode;
-import org.apache.geaflow.ai.temporal.candidate.RetrievalProfile;
 import org.apache.geaflow.ai.temporal.model.FactKey;
 import org.apache.geaflow.ai.temporal.model.FactValue;
 import org.apache.geaflow.ai.temporal.model.MemoryEventOperation;
@@ -46,9 +45,7 @@ import org.apache.geaflow.ai.temporal.semantics.EventLedgerDecision;
 import org.apache.geaflow.ai.temporal.semantics.NormalizedMemoryEvent;
 import org.apache.geaflow.ai.temporal.semantics.TemporalState;
 import org.apache.geaflow.ai.temporal.udga.BatchCoordinator;
-import org.apache.geaflow.ai.temporal.udga.FallbackPolicy;
 import org.apache.geaflow.ai.temporal.udga.TemporalBatchResult;
-import org.apache.geaflow.ai.temporal.udga.TemporalPropagation;
 
 /** Experiment-only sessions; legacy replay baselines retain their original semantics. */
 public final class TemporalBenchmarkMethods {
@@ -122,6 +119,11 @@ public final class TemporalBenchmarkMethods {
     }
 
     public static Session open(Method method, Path directory) {
+        return open(method, directory, TemporalBenchmarkConfig.smoke());
+    }
+
+    public static Session open(Method method, Path directory, TemporalBenchmarkConfig config) {
+        java.util.Objects.requireNonNull(config, "config");
         if (method == Method.UDGA) {
             return new Session() {
                 private final BatchCoordinator coordinator = new BatchCoordinator(directory);
@@ -129,9 +131,7 @@ public final class TemporalBenchmarkMethods {
                 @Override
                 public Update apply(List<NormalizedMemoryEvent> events) throws Exception {
                     int before = snapshot().getEvents().size();
-                    TemporalBatchResult result = coordinator.applyBatch(events, new TemporalPropagation(
-                        RetrievalProfile.RULE_ONLY, Instant.parse("2024-06-02T00:00:00Z"),
-                        Instant.parse("2025-01-01T00:00:00Z"), 10, 64), FallbackPolicy.defaults());
+                    TemporalBatchResult result = coordinator.applyBatch(events, config.propagation(), config.fallbackPolicy());
                     int accepted = snapshot().getEvents().size() - before;
                     return new Update(result, accepted, events.size() - accepted, coordinator.getLastProfile());
                 }

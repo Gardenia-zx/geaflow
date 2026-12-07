@@ -22,10 +22,17 @@ package org.apache.geaflow.ai.temporal.benchmark;
 import com.google.gson.JsonObject;
 import java.lang.management.ManagementFactory;
 import java.util.List;
+import org.apache.geaflow.ai.temporal.candidate.RetrievalProfile;
+import org.apache.geaflow.ai.temporal.udga.FallbackPolicy;
+import org.apache.geaflow.ai.temporal.udga.TemporalPropagation;
 
 /** Frozen protocol shared by the parent and every isolated JVM. */
 public final class TemporalBenchmarkConfig {
 
+    public final RetrievalProfile candidateProfile;
+    public final double activeRatio;
+    public final String scenario;
+    private final boolean ablation;
     public final boolean formal;
     public final int warmups;
     public final int measurements;
@@ -36,6 +43,22 @@ public final class TemporalBenchmarkConfig {
 
     public TemporalBenchmarkConfig(boolean formal, int warmups, int measurements, int queryCount,
                                    int attemptLimit, long trialTimeoutSeconds, long budgetSeconds) {
+        this(formal, warmups, measurements, queryCount, attemptLimit, trialTimeoutSeconds, budgetSeconds,
+            RetrievalProfile.RULE_ONLY, 0.2, "TEMPLATE_V1", false);
+    }
+
+    private TemporalBenchmarkConfig(boolean formal, int warmups, int measurements, int queryCount,
+                                    int attemptLimit, long trialTimeoutSeconds, long budgetSeconds,
+                                    RetrievalProfile profile, double activeRatio, String scenario, boolean ablation) {
+        if (profile == null || !profile.isCandidateStrategy()) {
+            throw new IllegalArgumentException("A candidate strategy is required");
+        }
+        new FallbackPolicy(activeRatio, 20, 10);
+        TemporalStressWorkload.Scenario.valueOf(scenario);
+        this.candidateProfile = profile;
+        this.activeRatio = activeRatio;
+        this.scenario = scenario;
+        this.ablation = ablation;
         if (warmups < 0 || measurements < 1 || queryCount < 3 || queryCount % 3 != 0
             || attemptLimit < 0 || trialTimeoutSeconds < 1 || budgetSeconds < 1
             || trialTimeoutSeconds > 86400 || budgetSeconds > 604800) {
@@ -61,9 +84,27 @@ public final class TemporalBenchmarkConfig {
         return new TemporalBenchmarkConfig(false, 1, 2, 72, 24, 120, 900);
     }
 
+    public TemporalBenchmarkConfig ablation(RetrievalProfile profile, double ratio, String scenario) {
+        return new TemporalBenchmarkConfig(formal, warmups, measurements, queryCount, attemptLimit,
+            trialTimeoutSeconds, budgetSeconds, profile, ratio, scenario, true);
+    }
+
+    public TemporalPropagation propagation() {
+        return new TemporalPropagation(candidateProfile, java.time.Instant.parse("2024-06-02T00:00:00Z"),
+            java.time.Instant.parse("2025-01-01T00:00:00Z"), 10, 64);
+    }
+
+    public FallbackPolicy fallbackPolicy() {
+        return new FallbackPolicy(activeRatio, 20, 10);
+    }
+
     public JsonObject toJson() {
         JsonObject value = new JsonObject();
-        value.addProperty("protocol", "temporal-four-method-v1");
+        value.addProperty("protocol", ablation ? "temporal-ablation-v1" : "temporal-four-method-v1");
+        if (ablation) {
+            value.addProperty("scenario", scenario);
+            value.addProperty("generatorVersion", TemporalStressWorkload.version(scenario));
+        }
         value.addProperty("baselineSemantics", "lossy-current-v2; legacy replay unchanged");
         value.addProperty("queryPlan", TemporalBenchmarkQueries.VERSION);
         value.addProperty("formal", formal);
@@ -74,11 +115,11 @@ public final class TemporalBenchmarkConfig {
         value.addProperty("trialTimeoutSeconds", trialTimeoutSeconds);
         value.addProperty("budgetSeconds", budgetSeconds);
         value.addProperty("seed", SyntheticEventGenerator.MASTER_SEED);
-        value.addProperty("candidateProfile", "RULE_ONLY");
+        value.addProperty("candidateProfile", candidateProfile.name());
         value.addProperty("topK", 10);
         value.addProperty("validAt", "2024-06-02T00:00:00Z");
         value.addProperty("systemAt", "2025-01-01T00:00:00Z");
-        value.addProperty("activeRatioThresholdExclusive", 0.2);
+        value.addProperty("activeRatioThresholdExclusive", activeRatio);
         value.addProperty("fallbackIterationsExclusive", 20);
         value.addProperty("messageMultiplierExclusive", 10);
         value.addProperty("applicationIterations", 64);
@@ -99,6 +140,10 @@ public final class TemporalBenchmarkConfig {
             value.get("warmups").getAsInt(), value.get("measurements").getAsInt(),
             value.get("queryCount").getAsInt(), value.get("attemptLimit").getAsInt(),
             value.get("trialTimeoutSeconds").getAsLong(), value.get("budgetSeconds").getAsLong());
+        if ("temporal-ablation-v1".equals(value.get("protocol").getAsString())) {
+            config = config.ablation(RetrievalProfile.valueOf(value.get("candidateProfile").getAsString()),
+                value.get("activeRatioThresholdExclusive").getAsDouble(), value.get("scenario").getAsString());
+        }
         if (!config.toJson().equals(value)) {
             throw new IllegalArgumentException("Unsupported or modified frozen protocol");
         }

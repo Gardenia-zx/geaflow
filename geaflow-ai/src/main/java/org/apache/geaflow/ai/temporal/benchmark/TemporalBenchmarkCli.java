@@ -40,6 +40,18 @@ public final class TemporalBenchmarkCli {
     }
 
     public static void main(String[] args) throws Exception {
+        if (args.length == 4 && "stress".equals(args[0])) {
+            TemporalStressWorkload.generate(SyntheticEventGenerator.MASTER_SEED, Integer.parseInt(args[2]), args[1])
+                .write(Paths.get(args[3]));
+            return;
+        }
+        if (args.length == 3 && "ablation-plan".equals(args[0])) {
+            if (!"formal".equals(args[2]) && !"smoke".equals(args[2])) {
+                throw new IllegalArgumentException("Plan mode must be formal or smoke");
+            }
+            ablationPlan(Paths.get(args[1]), "formal".equals(args[2]));
+            return;
+        }
         if (args.length == 2 && "recompute".equals(args[0])) {
             System.out.println(TemporalBenchmarkRunner.summarize(Paths.get(args[1])));
             return;
@@ -99,7 +111,42 @@ public final class TemporalBenchmarkCli {
             }
             return;
         }
-        throw new IllegalArgumentException("Usage: TemporalBenchmarkCli smoke output | pilot output batchSize | matrix output [budgetSeconds trialTimeoutSeconds] | recompute measured-cell");
+        throw new IllegalArgumentException("Usage: TemporalBenchmarkCli ablation-plan output formal|smoke | stress scenario scale output"
+            + " | smoke output | pilot output batchSize | matrix output [budgetSeconds trialTimeoutSeconds] | recompute measured-cell");
+    }
+
+    public static void ablationPlan(Path output, boolean formal) throws Exception {
+        TemporalBenchmarkRunner.emptyDirectory(output);
+        TemporalBenchmarkConfig base = formal ? TemporalBenchmarkConfig.formal(600, 7200) : TemporalBenchmarkConfig.smoke();
+        JsonArray cells = new JsonArray();
+        for (org.apache.geaflow.ai.temporal.candidate.RetrievalProfile profile
+            : org.apache.geaflow.ai.temporal.candidate.RetrievalProfile.values()) {
+            if (!profile.isCandidateStrategy()) {
+                continue;
+            }
+            for (double ratio : profile == org.apache.geaflow.ai.temporal.candidate.RetrievalProfile.RULE_ONLY
+                ? new double[] {0.05, 0.2, 0.5} : new double[] {0.2}) {
+                TemporalBenchmarkConfig config = base.ablation(profile, ratio, "TEMPLATE_V1");
+                String name = profile.name() + "-A" + (int) (ratio * 100);
+                String file = name + ".json";
+                TemporalBenchmarkRunner.write(output.resolve(file), config.toJson());
+                JsonObject cell = new JsonObject();
+                cell.addProperty("id", name);
+                cell.addProperty("method", "UDGA");
+                cell.addProperty("scale", 1000);
+                cell.addProperty("batchSize", 100);
+                cell.addProperty("config", file);
+                cell.addProperty("configSha256", config.sha256());
+                cell.addProperty("status", "NOT_RUN_BUDGET");
+                cells.add(cell);
+            }
+        }
+        JsonObject plan = new JsonObject();
+        plan.addProperty("protocol", "temporal-ablation-plan-v1");
+        plan.addProperty("formal", formal);
+        plan.addProperty("budgetSeconds", base.budgetSeconds);
+        plan.add("cells", cells);
+        TemporalBenchmarkRunner.write(output.resolve("plan.json"), plan);
     }
 
     public static boolean matrix(TemporalBenchmarkConfig config, Path output) throws Exception {
@@ -148,7 +195,7 @@ public final class TemporalBenchmarkCli {
             Path inputs = absolute.resolve("inputs-" + scale);
             if (!Files.exists(inputs)) {
                 try {
-                    SyntheticEventGenerator.Workload workload = SyntheticEventGenerator.generate(SyntheticEventGenerator.MASTER_SEED, scale);
+                    SyntheticEventGenerator.Workload workload = TemporalStressWorkload.generate(SyntheticEventGenerator.MASTER_SEED, scale, config.scenario);
                     workload.write(inputs);
                     List<org.apache.geaflow.ai.temporal.semantics.NormalizedMemoryEvent> events = workload.getEvents();
                     if (config.attemptLimit > 0) {

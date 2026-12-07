@@ -204,6 +204,7 @@
               <includes>
                 <include>**/TemporalUdgaIntegrationTest.java</include>
                 <include>**/TemporalWeek13BenchmarkIntegrationTest.java</include>
+                <include>**/TemporalWeek14AblationIntegrationTest.java</include>
               </includes>
               <groups>udga-packaged</groups>
               <failIfNoSpecifiedTests>true</failIfNoSpecifiedTests>

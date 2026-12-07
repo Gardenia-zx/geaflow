@@ -189,7 +189,7 @@ public final class SyntheticEventGenerator {
         private final java.util.Map<String, String> artifacts = new java.util.LinkedHashMap<>();
         private final JsonObject manifest;
 
-        private Workload(List<NormalizedMemoryEvent> events, List<String> queries,
+        Workload(List<NormalizedMemoryEvent> events, List<String> queries,
                          List<String> gold, JsonObject manifest) {
             this.events = Collections.unmodifiableList(new ArrayList<>(events));
             this.manifest = manifest;

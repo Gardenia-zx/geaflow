@@ -20,14 +20,16 @@
 package org.apache.geaflow.ai.temporal.trace;
 
 import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
 import java.util.Objects;
 import org.apache.geaflow.ai.temporal.api.QueryMode;
+import org.apache.geaflow.ai.temporal.codec.TemporalJsonCodec;
 
 /** Immutable query explanation; evidence comes only from the selected versions. */
 public final class QueryTrace {
 
-    private final String json;
+    private static final TemporalJsonCodec CODEC = new TemporalJsonCodec();
+
+    private final JsonObject json;
     private final String id;
     private final QueryMode mode;
 
@@ -35,7 +37,7 @@ public final class QueryTrace {
         Objects.requireNonNull(value, "value");
         id = value.get("queryId").getAsString();
         mode = QueryMode.valueOf(value.get("mode").getAsString());
-        json = value.toString();
+        json = CODEC.copyObject(value);
     }
 
     public String getId() {
@@ -47,6 +49,6 @@ public final class QueryTrace {
     }
 
     public JsonObject toJson() {
-        return new JsonParser().parse(json).getAsJsonObject();
+        return CODEC.copyObject(json);
     }
 }

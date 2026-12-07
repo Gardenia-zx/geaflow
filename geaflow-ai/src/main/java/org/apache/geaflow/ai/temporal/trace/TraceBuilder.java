@@ -19,12 +19,17 @@
 
 package org.apache.geaflow.ai.temporal.trace;
 
+import com.google.common.io.BaseEncoding;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
+import java.io.BufferedWriter;
 import java.io.IOException;
+import java.io.OutputStreamWriter;
+import java.io.Writer;
 import java.nio.charset.StandardCharsets;
+import java.security.DigestOutputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
@@ -38,6 +43,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
+import org.apache.commons.io.output.NullOutputStream;
 import org.apache.geaflow.ai.temporal.api.QueryMode;
 import org.apache.geaflow.ai.temporal.candidate.FactCandidate;
 import org.apache.geaflow.ai.temporal.candidate.RetrievalProfile;
@@ -363,9 +369,7 @@ public final class TraceBuilder {
         }
         json.add("tombstoneVersionIds", ids(tombstones));
         JsonArray evidence = new JsonArray();
-        JsonArray payloads = new JsonArray();
         for (MemoryFactVersion version : versions) {
-            payloads.add(CODEC.versionToJson(key, version, null));
             for (Evidence item : version.getEvidence()) {
                 JsonObject source = new JsonObject();
                 source.addProperty("versionId", version.getId());
@@ -379,7 +383,7 @@ public final class TraceBuilder {
         json.addProperty("reason", !versions.isEmpty() ? "MATCHED"
             : !tombstones.isEmpty() ? "RETRACTED"
             : state.getVersionsByFactKey().containsKey(key) ? "OUTSIDE_INTERVALS" : "UNKNOWN_FACT_KEY");
-        json.addProperty("resultDigest", digest(CODEC.toJson(payloads)));
+        json.addProperty("resultDigest", digest(key, versions));
         return new QueryTrace(json);
     }
 
@@ -458,17 +462,25 @@ public final class TraceBuilder {
         return result;
     }
 
-    private static String digest(String value) {
+    private static String digest(FactKey key, List<MemoryFactVersion> versions) {
         try {
-            byte[] hash = MessageDigest.getInstance("SHA-256")
-                .digest(value.getBytes(StandardCharsets.UTF_8));
-            StringBuilder result = new StringBuilder();
-            for (byte item : hash) {
-                result.append(String.format(java.util.Locale.ROOT, "%02x", item & 0xff));
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            try (Writer output = new BufferedWriter(new OutputStreamWriter(
+                new DigestOutputStream(NullOutputStream.NULL_OUTPUT_STREAM, digest), StandardCharsets.UTF_8))) {
+                output.write('[');
+                boolean first = true;
+                for (MemoryFactVersion version : versions) {
+                    if (!first) {
+                        output.write(',');
+                    }
+                    CODEC.writeJson(CODEC.versionToJson(key, version, null), output);
+                    first = false;
+                }
+                output.write(']');
             }
-            return result.toString();
-        } catch (NoSuchAlgorithmException error) {
-            throw new IllegalStateException("SHA-256 unavailable", error);
+            return BaseEncoding.base16().lowerCase().encode(digest.digest());
+        } catch (IOException | NoSuchAlgorithmException error) {
+            throw new IllegalStateException("Cannot digest query results", error);
         }
     }
 }

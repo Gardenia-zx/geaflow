@@ -202,7 +202,7 @@ public final class BatchCoordinator {
             report.addProperty("revision", revision);
             report.addProperty("method", method);
             report.addProperty("fallbackStatus", status);
-            report.add("fallback", fallback == null ? JsonNull.INSTANCE : fallback.toJson());
+            report.add("fallback", fallback == null ? JsonNull.INSTANCE : attempt.get("fallback"));
             report.addProperty("submittedCount", ordered.size());
             report.addProperty("acceptedCount", accepted);
             report.addProperty("duplicateCount", ordered.size() - accepted);
@@ -234,7 +234,7 @@ public final class BatchCoordinator {
             if (attempt.has("statistics")) {
                 attempt.getAsJsonObject("statistics").addProperty("published", false);
             }
-            lastAttempt = CODEC.parseObject(attempt.toString());
+            lastAttempt = CODEC.copyObject(attempt);
             if (failure instanceof TemporalValidationException || failure instanceof IOException) {
                 throw failure;
             }
@@ -259,7 +259,7 @@ public final class BatchCoordinator {
     }
 
     public synchronized JsonObject getLastAttempt() {
-        return CODEC.parseObject(lastAttempt.toString());
+        return CODEC.copyObject(lastAttempt);
     }
 
     public synchronized JsonObject getLastProfile() {
@@ -350,7 +350,7 @@ public final class BatchCoordinator {
         JsonArray queries = new JsonArray();
         commit.queries.forEach(trace -> queries.add(trace.toJson()));
         value.add("queryTraces", queries);
-        value.addProperty("digest", FactKeyState.digest(value.toString()));
+        value.addProperty("digest", CODEC.digestJson(value));
         return value.toString();
     }
 
@@ -376,7 +376,7 @@ public final class BatchCoordinator {
         JsonObject value = CODEC.parseObject(checkpoint);
         JsonObject content = CODEC.parseObject(checkpoint);
         JsonElement checksum = content.remove("digest");
-        if (checksum == null || !checksum.getAsString().equals(FactKeyState.digest(content.toString()))
+        if (checksum == null || !checksum.getAsString().equals(CODEC.digestJson(content))
             || value.get("schemaVersion").getAsBigDecimal().intValueExact() != 1
             || !"TEMPORAL_UDGA_COMMIT".equals(value.get("kind").getAsString())) {
             throw new IllegalArgumentException("Invalid UDGA commit checkpoint");

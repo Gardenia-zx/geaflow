@@ -66,8 +66,8 @@ final class TemporalPropagationPlan {
         for (NormalizedMemoryEvent event : events) {
             input.add(new TemporalJsonCodec().eventToJson(event));
         }
-        batchId = FactKeyState.digest(new TemporalJsonCodec().snapshotToJson(previous)
-            + input.toString() + options.getProfile() + options.getValidAt().toString()
+        batchId = FactKeyState.digestSnapshot("", previous, input,
+            options.getProfile() + options.getValidAt().toString()
             + options.getSystemAt() + ":" + options.getTopK());
         eventCount = events.size();
     }
@@ -148,7 +148,7 @@ final class TemporalPropagationPlan {
             value.addProperty("fallbackIterationLimit", fallbackIterationLimit);
         }
         value.addProperty("viewChanged", !before.get(key).equals(after.get(key)));
-        value.addProperty("viewDigest", FactKeyState.digest(after.get(key).toString()));
+        value.addProperty("viewDigest", new TemporalJsonCodec().digestJson(after.get(key)));
         return value;
     }
 
@@ -177,6 +177,8 @@ final class TemporalPropagationPlan {
         result.addProperty("topK", options.getTopK());
         result.addProperty("maxIterations", options.getMaxIterations());
         result.addProperty("candidateQueryEvaluations", before.size() + after.size());
+        result.addProperty("candidatePairs", after.values().stream().mapToInt(JsonArray::size).sum());
+        result.addProperty("candidateEdges", newEdges.size());
         result.addProperty("planningMode", "FULL_CANDIDATE_REBUILD");
         result.addProperty("rangeComplete", true);
         result.add("candidateViews", getViews());

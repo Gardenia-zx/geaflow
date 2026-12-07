@@ -103,13 +103,28 @@ public final class TemporalBenchmarkMetrics {
         if (versions == null) {
             return "UNSUPPORTED";
         }
-        Set<String> values = new TreeSet<>();
+        TreeSet<String> values = new TreeSet<>();
         for (MemoryFactVersion version : versions) {
             values.add(query.mode == org.apache.geaflow.ai.temporal.api.QueryMode.CURRENT
                 ? logical(query.key, version) : CODEC.versionToJson(query.key, version,
                     snapshot.getGeneratingEventIds().get(version.getId())).toString());
         }
-        return values.toString();
+        // Release sorted fragments while joining, before the final complete String copy.
+        int length = 2;
+        for (String value : values) {
+            length = Math.addExact(length, Math.addExact(value.length(), 2));
+        }
+        StringBuilder answer = new StringBuilder(values.isEmpty() ? 2 : length - 2);
+        answer.append('[');
+        boolean first = true;
+        while (!values.isEmpty()) {
+            if (!first) {
+                answer.append(", ");
+            }
+            answer.append(values.pollFirst());
+            first = false;
+        }
+        return answer.append(']').toString();
     }
 
     public static Set<String> conflicts(CanonicalSnapshot snapshot, TemporalBenchmarkQueries.Query query) {
