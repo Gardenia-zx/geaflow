@@ -84,6 +84,9 @@ public final class FullReplayOracle implements ReplayMethod {
                 version.getValidTime().getStart())
             .thenComparing(MemoryFactVersion::getId);
 
+    /**
+     * Replays untargeted legacy events. Targeted changes require {@link #replayNormalized(List)}.
+     */
     public List<MemoryFactVersion> replay(
         List<MemoryEvent> events) {
         Objects.requireNonNull(events, "events");
@@ -91,6 +94,9 @@ public final class FullReplayOracle implements ReplayMethod {
         Map<String, MemoryEvent> uniqueEvents = new HashMap<>();
         for (MemoryEvent event : events) {
             Objects.requireNonNull(event, "event");
+            if (event.getTargetVersionId().isPresent()) {
+                throw new IllegalArgumentException("Targeted changes require normalized replay");
+            }
 
             MemoryEvent existing = uniqueEvents.get(event.getId());
             if (existing == null) {

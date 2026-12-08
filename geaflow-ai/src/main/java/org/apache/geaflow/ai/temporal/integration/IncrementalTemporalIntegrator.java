@@ -86,11 +86,13 @@ public final class IncrementalTemporalIntegrator {
     private Map<FactKey, Map<String, String>>
         normalizedGeneratingEventIdsByFactKey = new HashMap<>();
 
+    /**
+     * Applies an untargeted legacy event. Targeted changes require {@link #apply(NormalizedMemoryEvent)}.
+     */
     public void apply(MemoryEvent event) {
         Objects.requireNonNull(event, "event");
-        if (event.getOperation() == MemoryEventOperation.RETRACT
-            && event.getTargetVersionId().isPresent()) {
-            throw new IllegalArgumentException("Targeted retractions require a normalized memory event");
+        if (event.getTargetVersionId().isPresent()) {
+            throw new IllegalArgumentException("Targeted changes require normalized replay");
         }
 
         MemoryEvent existing = eventsById.get(event.getId());
