@@ -98,7 +98,7 @@ Every query mode requires the version's valid interval to contain `validAt`. Res
 
 ## Legacy API compatibility
 
-The legacy raw `MemoryEvent` replay entry points do not resolve normalized targets. Both the incremental and full-replay legacy APIs reject targeted `CORRECT` and `RETRACT` events before consuming event IDs or mutating state. For targeted operations, normalize events with `EventNormalizer` or `TemporalJsonCodec` and use the normalized facade or coordinator entry points. See [TemporalLegacyTargetIntegrationTest.java](../../geaflow-ai/src/test/java/org/apache/geaflow/ai/temporal/integration/TemporalLegacyTargetIntegrationTest.java) for the corresponding regression tests.
+The legacy raw `MemoryEvent` replay entry points do not resolve normalized targets. Both the incremental and full-replay legacy APIs reject targeted `CORRECT` and `RETRACT` events before consuming event IDs or mutating state. For targeted operations, normalize events with `EventNormalizer` or `TemporalJsonCodec` and use the normalized facade or coordinator entry points. See [TemporalLegacyTargetIntegrationTest.java](../../src/test/java/org/apache/geaflow/ai/temporal/integration/TemporalLegacyTargetIntegrationTest.java) for the corresponding regression tests.
 
 ## Week 14 compatibility and stress inputs
 

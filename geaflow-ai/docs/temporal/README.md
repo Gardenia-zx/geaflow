@@ -25,7 +25,7 @@ The seven core functional guides are README, FEATURES, SEMANTICS, DESIGN, API, I
 
 This documentation contribution consists of exactly fifteen files: the eleven Markdown guides listed above, `examples/relationship.jsonl`, `examples/TemporalTargetRetryExample.java`, `tools/check_examples.py`, and `tools/test_check_examples.py`. The checker defines this exact list as `PUBLIC_FILES`. Weekly reports, private handoffs, generated output directories, and raw logs are excluded. A link check must not mask their absence by resolving against a larger local workspace.
 
-Keep the documentation under `docs/temporal` in the source checkout so relative links to committed Java, SQL, and JSONL files resolve cleanly after cloning. The checker validates this publication boundary before executing examples. [VERIFICATION.md](VERIFICATION.md#evidence-availability) clarifies which evidence is public and which observations are author-reported.
+Keep the documentation under `geaflow-ai/docs/temporal` in the source checkout so relative links to committed Java, SQL, and JSONL files resolve cleanly after cloning. The checker validates this publication boundary before executing examples. [VERIFICATION.md](VERIFICATION.md#evidence-availability) clarifies which evidence is public and which observations are author-reported.
 
 ## Choose an execution path
 

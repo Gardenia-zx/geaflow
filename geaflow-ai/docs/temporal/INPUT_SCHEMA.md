@@ -77,7 +77,7 @@ The JSON object below is formatted across multiple lines for readability; in a J
 }
 ```
 
-The complete [city fixture](../../geaflow-ai/src/main/resources/temporal/example-events.jsonl) demonstrates evidence merging, partial correction, conflict coexistence, and partial retraction using actual version target IDs.
+The complete [city fixture](../../src/main/resources/temporal/example-events.jsonl) demonstrates evidence merging, partial correction, conflict coexistence, and partial retraction using actual version target IDs.
 
 ## Complete relationship assertion
 

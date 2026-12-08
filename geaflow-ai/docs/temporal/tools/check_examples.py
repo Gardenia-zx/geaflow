@@ -157,7 +157,7 @@ def main():
             dependencyJar=str(jar), dependencyJarSha256=sha(jar), documentHashes=document_hashes,
             fixtureSha256=sha(fixture), publicationFiles=list(PUBLIC_FILES),
             committedPathListSha256=hashlib.sha256(tracked.encode('utf-8')).hexdigest(),
-            linkScope='Exactly PUBLIC_FILES plus files committed at HEAD outside docs/temporal')
+            linkScope='Exactly PUBLIC_FILES plus files committed at HEAD outside geaflow-ai/docs/temporal')
         record['localLinksChecked'] = local_links(docs, names, tracked_files)
         classes = out / 'classes'
         classes.mkdir()

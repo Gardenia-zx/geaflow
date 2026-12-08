@@ -1,6 +1,6 @@
 # Running and inspecting a temporal memory history
 
-This walkthrough uses the committed [five-event city fixture](../../geaflow-ai/src/main/resources/temporal/example-events.jsonl) to illustrate structured event ingestion, partial corrections and retractions, conflict coexistence, historical provenance, and query/decision explanations. Build instructions are available in [REPRODUCING.md](REPRODUCING.md), and wire-format rules are defined in [INPUT_SCHEMA.md](INPUT_SCHEMA.md).
+This walkthrough uses the committed [five-event city fixture](../../src/main/resources/temporal/example-events.jsonl) to illustrate structured event ingestion, partial corrections and retractions, conflict coexistence, historical provenance, and query/decision explanations. Build instructions are available in [REPRODUCING.md](REPRODUCING.md), and wire-format rules are defined in [INPUT_SCHEMA.md](INPUT_SCHEMA.md).
 
 ## Understand the history
 
@@ -95,10 +95,10 @@ Even with `--top-k 1`, the candidate query retains both mandatory same-key versi
 
 ## Relationship and target retry
 
-Set `DOCS` to the `docs/temporal` directory of your local checkout (which may reside outside `SOURCE`). The [complete synthetic relationship event](INPUT_SCHEMA.md#complete-relationship-assertion) is located at [relationship.jsonl](examples/relationship.jsonl).
+Set `DOCS` to the `geaflow-ai/docs/temporal` directory of your local checkout (which may reside outside `SOURCE`). The [complete synthetic relationship event](INPUT_SCHEMA.md#complete-relationship-assertion) is located at [relationship.jsonl](examples/relationship.jsonl).
 
 ```bash
-export DOCS=/path/to/review-packet/docs/temporal
+export DOCS=/path/to/review-packet/geaflow-ai/docs/temporal
 temporal replay --input "$DOCS/examples/relationship.jsonl" --output "$RUN/relationship.json"
 temporal query --run "$RUN/relationship.json" --mode CURRENT \
   --subject alice --predicate worksAt --scope profile --valid-at 2024-01-16T00:00:00Z

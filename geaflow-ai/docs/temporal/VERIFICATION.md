@@ -12,7 +12,7 @@ Readers can compile the committed source, run the regression suites, and generat
 
 [tools/check_examples.py](tools/check_examples.py) compiles the current temporal production `.java` sources into a fresh class overlay and executes eighteen CLI and Java example checks. These checks assert exact Current, Historical, and five As-of city answers, past provenance sets, tombstone statuses, an exclusive interval boundary, mandatory candidate retention, decision traces, invariant validation, CLI error rejection, the Java API example, an entity-relationship assertion, and rejected-target / same-ID retry behavior. The supplied fat JAR provides third-party libraries and GeaFlow classes outside the freshly compiled temporal source overlay. Its version and SHA-256 therefore remain part of the verification identity. This tool serves as a source-overlay documentation gate rather than a Maven packaging build or a native UDGA recovery test.
 
-Before compiling, the checker validates every local Markdown link. Every relative target must either belong to the exact fifteen-file `PUBLIC_FILES` list or be tracked at `HEAD` outside `docs/temporal`. Consequently, an untracked source file or private weekly report cannot pass the link check simply by existing in the author's working tree. `file://` URLs and machine-local URI schemes are also rejected. The accompanying unit test suite ([tools/test_check_examples.py](tools/test_check_examples.py)) exercises both link-boundary violations and incorrect temporal query outputs.
+Before compiling, the checker validates every local Markdown link. Every relative target must either belong to the exact fifteen-file `PUBLIC_FILES` list or be tracked at `HEAD` outside `geaflow-ai/docs/temporal`. Consequently, an untracked source file or private weekly report cannot pass the link check simply by existing in the author's working tree. `file://` URLs and machine-local URI schemes are also rejected. The accompanying unit test suite ([tools/test_check_examples.py](tools/test_check_examples.py)) exercises both link-boundary violations and incorrect temporal query outputs.
 
 Every invocation of the checker requires a fresh, non-existent `--output` directory. Its generated `result.json` records Git commit and dirty status, individual source, document, and compiled `.class` SHA-256 hashes, the dependency JAR SHA-256, the ordered classpath, JDK and OS identifiers, executed commands, exit codes, and stdout/stderr hashes. Only a completed `PASSED` manifest with all eighteen checks establishes a pass; missing, `IN_PROGRESS`, and `FAILED` runs remain explicitly distinguishable. Generated output directories are local verification artifacts rather than part of the committed documentation package.
 
@@ -37,15 +37,15 @@ The links below point to committed test classes in the repository. Note that the
 
 | Contract | Selected source entry |
 | --- | --- |
-| Normalization and identity | [EventNormalizerTest.java](../../geaflow-ai/src/test/java/org/apache/geaflow/ai/temporal/semantics/EventNormalizerTest.java) |
-| Hand-authored state Gold | [TemporalGoldTest.java](../../geaflow-ai/src/test/java/org/apache/geaflow/ai/temporal/TemporalGoldTest.java) |
-| Coordinator Gold fixtures | [FactGoldEvaluationTest.java](../../geaflow-ai/src/test/java/org/apache/geaflow/ai/temporal/benchmark/FactGoldEvaluationTest.java) |
-| Fixed-seed differential replay | [TemporalDifferentialTest.java](../../geaflow-ai/src/test/java/org/apache/geaflow/ai/temporal/integration/TemporalDifferentialTest.java) |
-| Temporal query semantics | [TemporalQueryServiceTest.java](../../geaflow-ai/src/test/java/org/apache/geaflow/ai/temporal/query/TemporalQueryServiceTest.java) |
-| Checked graph round trip | [MemoryGraphAdapterTest.java](../../geaflow-ai/src/test/java/org/apache/geaflow/ai/temporal/adapter/MemoryGraphAdapterTest.java) |
-| Local Mode, coordinator, and packaged continuation | [TemporalUdgaIntegrationTest.java](../../geaflow-ai/src/test/java/org/apache/geaflow/ai/temporal/udga/TemporalUdgaIntegrationTest.java) |
-| Native state recovery | [TemporalStateRecoveryTest.java](../../geaflow-ai/src/test/java/org/apache/geaflow/ai/temporal/integration/TemporalStateRecoveryTest.java) |
-| Legacy target rejection and normalized compatibility | [TemporalLegacyTargetIntegrationTest.java](../../geaflow-ai/src/test/java/org/apache/geaflow/ai/temporal/integration/TemporalLegacyTargetIntegrationTest.java) |
+| Normalization and identity | [EventNormalizerTest.java](../../src/test/java/org/apache/geaflow/ai/temporal/semantics/EventNormalizerTest.java) |
+| Hand-authored state Gold | [TemporalGoldTest.java](../../src/test/java/org/apache/geaflow/ai/temporal/TemporalGoldTest.java) |
+| Coordinator Gold fixtures | [FactGoldEvaluationTest.java](../../src/test/java/org/apache/geaflow/ai/temporal/benchmark/FactGoldEvaluationTest.java) |
+| Fixed-seed differential replay | [TemporalDifferentialTest.java](../../src/test/java/org/apache/geaflow/ai/temporal/integration/TemporalDifferentialTest.java) |
+| Temporal query semantics | [TemporalQueryServiceTest.java](../../src/test/java/org/apache/geaflow/ai/temporal/query/TemporalQueryServiceTest.java) |
+| Checked graph round trip | [MemoryGraphAdapterTest.java](../../src/test/java/org/apache/geaflow/ai/temporal/adapter/MemoryGraphAdapterTest.java) |
+| Local Mode, coordinator, and packaged continuation | [TemporalUdgaIntegrationTest.java](../../src/test/java/org/apache/geaflow/ai/temporal/udga/TemporalUdgaIntegrationTest.java) |
+| Native state recovery | [TemporalStateRecoveryTest.java](../../src/test/java/org/apache/geaflow/ai/temporal/integration/TemporalStateRecoveryTest.java) |
+| Legacy target rejection and normalized compatibility | [TemporalLegacyTargetIntegrationTest.java](../../src/test/java/org/apache/geaflow/ai/temporal/integration/TemporalLegacyTargetIntegrationTest.java) |
 
 ## Experimental coverage
 

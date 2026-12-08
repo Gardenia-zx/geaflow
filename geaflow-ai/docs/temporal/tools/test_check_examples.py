@@ -63,7 +63,7 @@ class PublicationLinkChecks(unittest.TestCase):
     def check_packet(self, link, relative_target, allowed=True):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            docs = root / 'docs/temporal'
+            docs = root / 'geaflow-ai/docs/temporal'
             docs.mkdir(parents=True)
             (docs / 'README.md').write_text('[reference](' + link + ')\n')
             if relative_target is not None:
@@ -77,19 +77,19 @@ class PublicationLinkChecks(unittest.TestCase):
                     local_links(docs, ['README.md'])
 
     def test_local_weekly_report_is_not_a_public_dependency(self):
-        self.check_packet('WEEK14-FINAL.md', 'docs/temporal/WEEK14-FINAL.md', False)
+        self.check_packet('WEEK14-FINAL.md', 'geaflow-ai/docs/temporal/WEEK14-FINAL.md', False)
 
     def test_local_raw_report_is_not_a_public_dependency(self):
-        self.check_packet('../../tmp/report.json', 'tmp/report.json', False)
+        self.check_packet('../../../tmp/report.json', 'tmp/report.json', False)
 
     def test_untracked_source_is_not_a_public_dependency(self):
-        self.check_packet('../../geaflow-ai/private.java', 'geaflow-ai/private.java', False)
+        self.check_packet('../../private.java', 'geaflow-ai/private.java', False)
 
     def test_file_url_is_not_an_external_public_link(self):
         self.check_packet('file:///private/result.json', None, False)
 
     def test_candidate_document_and_heading_are_allowed(self):
-        self.check_packet('FEATURES.md#example', 'docs/temporal/FEATURES.md')
+        self.check_packet('FEATURES.md#example', 'geaflow-ai/docs/temporal/FEATURES.md')
 
     def test_missing_candidate_document_is_rejected(self):
         self.check_packet('FEATURES.md', None, False)
@@ -97,12 +97,12 @@ class PublicationLinkChecks(unittest.TestCase):
     def test_committed_source_proof_allows_a_source_link(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            docs = root / 'docs/temporal'
+            docs = root / 'geaflow-ai/docs/temporal'
             docs.mkdir(parents=True)
             source = root / 'geaflow-ai/Example.java'
-            source.parent.mkdir()
+            source.parent.mkdir(exist_ok=True)
             source.write_text('class Example {}\n')
-            (docs / 'README.md').write_text('[source](../../geaflow-ai/Example.java)\n')
+            (docs / 'README.md').write_text('[source](../../Example.java)\n')
             self.assertEqual(1, local_links(docs, ['README.md'], {source}))
 
 

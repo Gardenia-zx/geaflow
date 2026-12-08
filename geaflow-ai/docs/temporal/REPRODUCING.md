@@ -109,7 +109,7 @@ Finally, run the [README quick-start example](README.md) with `RUN` pointing to 
 
 ## Documentation example gate
 
-Start from a Git checkout that includes the fifteen documentation files under `docs/temporal` (if testing against an older code checkout, copy these fifteen files into `docs/temporal` first; no weekly reports are required). Set `DOCS` to `docs/temporal`, `CHECKOUT` to the Git repository root (not the `.git`-less archive extraction), and `APP` to the assembled dependency/application JAR, then specify a fresh output directory:
+Start from a Git checkout that includes the fifteen documentation files under `geaflow-ai/docs/temporal` (if testing against an older code checkout, copy these fifteen files into `geaflow-ai/docs/temporal` first; no weekly reports are required). Set `DOCS` to `geaflow-ai/docs/temporal`, `CHECKOUT` to the Git repository root (not the `.git`-less archive extraction), and `APP` to the assembled dependency/application JAR, then specify a fresh output directory:
 
 ```bash
 python3 -m unittest discover -s "$DOCS/tools" -p 'test_check_examples.py'
@@ -117,7 +117,7 @@ python3 "$DOCS/tools/check_examples.py" --source "$CHECKOUT" --jar "$APP" \
   --java-home "$JAVA_HOME" --output "$CHECKOUT/tmp/documentation-check-new"
 ```
 
-The checker first validates every local Markdown link against `PUBLIC_FILES` plus files committed at `HEAD` outside `docs/temporal`, ensuring that untracked or private workspace files cannot satisfy a link. Next, it compiles all temporal production `.java` sources into a fresh class directory and runs eighteen CLI and Java example checks against explicit expected outputs. The resulting `result.json` logs the ordered classpath, dependency JAR SHA-256, individual source/document/class hashes, Git revision and dirty status, JDK and OS details, executed commands, and output hashes, leaving the supplied JAR unmodified. Note that this tool acts as a source-overlay documentation gate rather than a full Maven package build, native UDGA recovery test, or formal benchmark run. The `--output` directory must not exist beforehand so prior runs are preserved.
+The checker first validates every local Markdown link against `PUBLIC_FILES` plus files committed at `HEAD` outside `geaflow-ai/docs/temporal`, ensuring that untracked or private workspace files cannot satisfy a link. Next, it compiles all temporal production `.java` sources into a fresh class directory and runs eighteen CLI and Java example checks against explicit expected outputs. The resulting `result.json` logs the ordered classpath, dependency JAR SHA-256, individual source/document/class hashes, Git revision and dirty status, JDK and OS details, executed commands, and output hashes, leaving the supplied JAR unmodified. Note that this tool acts as a source-overlay documentation gate rather than a full Maven package build, native UDGA recovery test, or formal benchmark run. The `--output` directory must not exist beforehand so prior runs are preserved.
 
 When invoking the checker from WSL against a Windows-owned Git worktree, append `--git-dir /path/to/native-mounted/worktree-metadata` pointing to the Linux-mounted target of the `.git` file pointer. This allows read-only Git queries (`--no-optional-locks`) without modifying repository metadata or invoking Windows binaries; native Linux clones and native Windows Python runs do not require `--git-dir`.
 
